@@ -238,6 +238,7 @@ scriptName=$(basename "$0")
 printLog=true
 debug=false
 implied_no=false
+implied_yes=false
 success_state=true
 
 # Set Colors
@@ -260,7 +261,6 @@ tmpDir="${workDir}/tmp-install-script.$(awk 'BEGIN { srand(); print int(rand()*3
 # Logging (overwrited by --logpath)
 logFile="${workDir}/install-script-$(date "+%s").log"
 
-#TODO add -y (yes to all)
 # Usage/Help
 usage() {
 	printf "%s [OPTION]
@@ -268,7 +268,8 @@ usage() {
     %sOptions:%s
     -d     Use debug mode
     -l     Set log path (default /tmp/install-dir)
-    -n     Skip all user interactions.  Implied 'No' to all actions.
+    -n     Skip all user interactions.  Implied 'No' to all actions. Ignore -y.
+    -y     Skip all user interactions.  Implied 'Yes' to all actions.
     -h     Display this help and exit
     \n" "${scriptName}" "${bold}" "${reset}"
 }
@@ -276,7 +277,7 @@ usage() {
 # Options
 while getopts 'hndl:y' opt; do
 	case $opt in
-	y) implied_no=true ;;
+	y) implied_yes=true ;;
 	h)
 		usage >&2
 		safeExit true
@@ -347,7 +348,7 @@ input() {
 
 # Seeking confirmation
 seek_confirmation() {
-	if ! "${implied_no}"; then
+	if ! "${implied_no}" && ! "${implied_yes}"; then
 		input "$1 (y/N)"
 		read -r REPLY
 		REPLY=$(echo "$REPLY" | cut -c 1 | tr '[:upper:]' '[:lower:]')
@@ -356,7 +357,9 @@ seek_confirmation() {
 }
 
 is_confirmed() {
-	if ! "${implied_no}" && [ "${REPLY}" = "y" ]; then
+	if "${implied_yes}" && ! "${implied_no}"; then
+        return 0
+	elif ! "${implied_no}" && [ "${REPLY}" = "y" ]; then
 		return 0
 	fi
 	return 1
