@@ -24,12 +24,15 @@ cscli collections install Dominic-Wagner/vaultwarden --force
 cscli collections install crowdsecurity/dovecot --force
 cscli collections install crowdsecurity/postfix --force
 
-echo "=== 3. Granting CrowdSec Journald Access & Configuring Sources ==="
-if getent group systemd-journal > /dev/null; then
-  usermod -aG systemd-journal crowdsec
-fi
-if getent group adm > /dev/null; then
-  usermod -aG adm crowdsec
+echo "=== 3. Granting CrowdSec Journald & Docker Access (if non-root user exists) ==="
+if id -u crowdsec >/dev/null 2>&1; then
+  for grp in systemd-journal adm docker; do
+    if getent group "$grp" >/dev/null 2>&1; then
+      usermod -aG "$grp" crowdsec
+    fi
+  done
+else
+  echo "CrowdSec runs as root; skipping group assignments."
 fi
 
 rm -f /etc/crowdsec/acquis.d/docker.yaml
