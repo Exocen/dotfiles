@@ -16,9 +16,12 @@ jobs:
         run: |
           apt-get update && apt-get install -y git docker.io docker-buildx
 
-      - name: Étape 1 - Public Git Clone
+      - name: Étape 1 - Private Git Clone
+        env:
+          PRIVATE_TOKEN: ${{ secrets.GITEATOKEN }}
         run: |
-          git clone ${{ gitea.server_url }}/${{ gitea.repository }}.git .
+          GITEA_HOST=$(echo "${{ gitea.server_url }}" | sed -e 's|https://||' -e 's|http://||')
+          git clone https://oauth2:${PRIVATE_TOKEN}@${GITEA_HOST}/${{ gitea.repository }}.git .
           git checkout ${{ gitea.sha }}
 
       - name: Étape 2 - Run tester
