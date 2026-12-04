@@ -28,11 +28,6 @@ if echo $CONTAINERS | grep -q "nginx_certbot"; then
 
 docker run \
     --name filebrowser --log-driver=journald --log-opt tag="{{.Name}}" --rm -d \
-    --health-cmd="curl -f http://localhost:8080/health || exit 1" \
-    --health-interval=30s \
-    --health-timeout=3s \
-    --health-start-period=10s \
-    --health-retries=3 \
     -e "FILEBROWSER_ADMIN_PASSWORD=$(openssl rand -base64 48)" \
     -v "/docker-data/filebrowser":"/home/filebrowser/data" \
     -v "$FILEBROWSER_PATH":/folder \
@@ -52,11 +47,6 @@ else
 
 docker run \
     --name filebrowser --log-driver=journald --log-opt tag="{{.Name}}" --rm -d \
-    --health-cmd="curl -f http://localhost:8080/health || exit 1" \
-    --health-interval=30s \
-    --health-timeout=3s \
-    --health-start-period=10s \
-    --health-retries=3 \
     -v "/docker-data/filebrowser":"/home/filebrowser/data" \
     -v "$FILEBROWSER_PATH":/folder \
     -u 1000:1000 \
