@@ -9,7 +9,7 @@ fi
 
 echo "=== 1. Installing CrowdSec Repository & Packages ==="
 apt-get update && apt-get install -y curl gnupg
-curl -s https://crowdsec.net | bash
+curl -s https://install.crowdsec.net | bash
 apt-get update
 apt-get install -y crowdsec crowdsec-firewall-bouncer-nftables
 
@@ -21,28 +21,49 @@ cscli collections install crowdsecurity/http-cve --force
 cscli collections install crowdsecurity/base-http-scenarios --force
 cscli collections install LePresidente/gitea --force
 cscli collections install Dominic-Wagner/vaultwarden --force
+cscli collections install crowdsecurity/dovecot --force
+cscli collections install crowdsecurity/postfix --force
 
-echo "=== 3. Granting CrowdSec Docker Log Access ==="
-usermod -aG docker crowdsec
+echo "=== 3. Granting CrowdSec Journald Access & Configuring Sources ==="
+if getent group systemd-journal > /dev/null; then
+  usermod -aG systemd-journal crowdsec
+fi
+if getent group adm > /dev/null; then
+  usermod -aG adm crowdsec
+fi
 
-cat <<'EOF' > /etc/crowdsec/acquis.d/docker.yaml
-source: docker
-container_name:
-  - nginx_certbot
+rm -f /etc/crowdsec/acquis.d/docker.yaml
+
+cat <<'EOF' > /etc/crowdsec/acquis.d/dms.yaml
+source: journalctl
+journalctl_filter:
+  - "CONTAINER_NAME=mailserver"
 labels:
-  type: nginx
----
-source: docker
-container_name:
-  - gitea
+  type: syslog
+EOF
+
+cat <<'EOF' > /etc/crowdsec/acquis.d/gitea.yaml
+source: journalctl
+journalctl_filter:
+  - "CONTAINER_NAME=gitea"
 labels:
   type: gitea
----
-source: docker
-container_name:
-  - vaultwarden
+EOF
+
+cat <<'EOF' > /etc/crowdsec/acquis.d/nginx.yaml
+source: journalctl
+journalctl_filter:
+  - "CONTAINER_NAME=nginx_certbot"
 labels:
-  type: Vaultwarden
+  type: nginx
+EOF
+
+cat <<'EOF' > /etc/crowdsec/acquis.d/vaultwarden.yaml
+source: journalctl
+journalctl_filter:
+  - "CONTAINER_NAME=vaultwarden"
+labels:
+  type: syslog
 EOF
 
 echo "=== 4. Creating Trusted IP Whitelist ==="
@@ -84,7 +105,6 @@ on_success: break
 EOF
 
 echo "=== 6. Tightening SSH & HTTP Brute-Force Thresholds ==="
-# Remove symlinks if present and copy actual files so hub upgrades don't overwrite them
 if [[ -f /etc/crowdsec/hub/scenarios/crowdsecurity/ssh-bf.yaml ]]; then
     rm -f /etc/crowdsec/scenarios/ssh-bf.yaml
     cp -L /etc/crowdsec/hub/scenarios/crowdsecurity/ssh-bf.yaml /etc/crowdsec/scenarios/ssh-bf.yaml
