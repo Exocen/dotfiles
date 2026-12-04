@@ -256,7 +256,7 @@ mkdir -p "${workDir}" && chmod -R u=rwX,g=rX,o= "${workDir}" || {
 	exit 1
 }
 # Set Temp Directory
-tmpDir="${workDir}/tmp-install-script.$(awk 'BEGIN { srand(); print int(rand()*32768) }' /dev/null).$(awk 'BEGIN { srand(); print int(rand()*32768) }' /dev/null).$(awk 'BEGIN { srand(); print int(rand()*32768) }' /dev/null).$$"
+tmpDir="$(mktemp -d "${workDir}/tmp-install-script.XXXXXX")"
 
 # Logging (overwrited by --logpath)
 logFile="${workDir}/install-script-$(date "+%s").log"
@@ -358,7 +358,7 @@ seek_confirmation() {
 
 is_confirmed() {
 	if "${implied_yes}" && ! "${implied_no}"; then
-        return 0
+		return 0
 	elif ! "${implied_no}" && [ "${REPLY}" = "y" ]; then
 		return 0
 	fi
