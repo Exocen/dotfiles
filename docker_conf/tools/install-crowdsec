@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Ensure script is run as root
+if [[ $EUID -ne 0 ]]; then
+   echo "Please run as root (e.g., sudo bash $0)"
+   exit 1
+fi
+
+echo "=== 1. Installing CrowdSec Repository & Packages ==="
+apt-get update && apt-get install -y curl gnupg
+curl -s https://crowdsec.net | bash
+apt-get update
+apt-get install -y crowdsec crowdsec-firewall-bouncer-nftables
+
+echo "=== 2. Updating Hub & Installing Collections ==="
+cscli hub update
+cscli collections install crowdsecurity/sshd --force
+cscli collections install crowdsecurity/nginx --force
+cscli collections install crowdsecurity/http-cve --force
+cscli collections install crowdsecurity/base-http-scenarios --force
+cscli collections install LePresidente/gitea --force
+cscli collections install Dominic-Wagner/vaultwarden --force
+
+echo "=== 3. Granting CrowdSec Docker Log Access ==="
+usermod -aG docker crowdsec
+
+cat <<'EOF' > /etc/crowdsec/acquis.d/docker.yaml
+source: docker
+container_name:
+  - nginx_certbot
+labels:
+  type: nginx
+---
+source: docker
+container_name:
+  - gitea
+labels:
+  type: gitea
+---
+source: docker
+container_name:
+  - vaultwarden
+labels:
+  type: Vaultwarden
+EOF
+
+echo "=== 4. Creating Trusted IP Whitelist ==="
+mkdir -p /etc/crowdsec/parsers/s02-enrich
+cat <<'EOF' > /etc/crowdsec/parsers/s02-enrich/my-whitelist.yaml
+name: custom/my-whitelist
+description: "Whitelist trusted personal and VPN IPs"
+whitelist:
+  reason: "Trusted admin IP"
+  ip:
+    - "127.0.0.1"
+    - "::1"
+    # Add your static home/office IP below if desired:
+    # - "203.0.113.50"
+  cidr:
+    - "100.64.0.0/10"
+    - "192.168.0.0/16"
+    - "10.0.0.0/8"
+EOF
+
+echo "=== 5. Configuring Aggressive 24h Escalating Ban Profile ==="
+cat <<'EOF' > /etc/crowdsec/profiles.yaml
+name: default_ip_remediation
+filters:
+ - Alert.Remediation == true && Alert.GetScope() == "Ip"
+decisions:
+ - type: ban
+   duration: 24h
+duration_expr: Sprintf('%dh', (GetDecisionsCount(Alert.GetValue()) + 1) * 24)
+on_success: break
+---
+name: default_range_remediation
+filters:
+ - Alert.Remediation == true && Alert.GetScope() == "Range"
+decisions:
+ - type: ban
+   duration: 24h
+on_success: break
+EOF
+
+echo "=== 6. Tightening SSH & HTTP Brute-Force Thresholds ==="
+# Remove symlinks if present and copy actual files so hub upgrades don't overwrite them
+if [[ -f /etc/crowdsec/hub/scenarios/crowdsecurity/ssh-bf.yaml ]]; then
+    rm -f /etc/crowdsec/scenarios/ssh-bf.yaml
+    cp -L /etc/crowdsec/hub/scenarios/crowdsecurity/ssh-bf.yaml /etc/crowdsec/scenarios/ssh-bf.yaml
+    sed -i 's/^capacity: .*/capacity: 2/' /etc/crowdsec/scenarios/ssh-bf.yaml
+fi
+
+if [[ -f /etc/crowdsec/hub/scenarios/crowdsecurity/http-probing.yaml ]]; then
+    rm -f /etc/crowdsec/scenarios/http-probing.yaml
+    cp -L /etc/crowdsec/hub/scenarios/crowdsecurity/http-probing.yaml /etc/crowdsec/scenarios/http-probing.yaml
+    sed -i 's/^capacity: .*/capacity: 5/' /etc/crowdsec/scenarios/http-probing.yaml
+fi
+
+echo "=== 7. Restarting Services & Verifying ==="
+systemctl enable --now crowdsec
+systemctl enable --now crowdsec-firewall-bouncer
+systemctl restart crowdsec
+systemctl restart crowdsec-firewall-bouncer
+
+echo "=== Verification Summary ==="
+grep "capacity:" /etc/crowdsec/scenarios/ssh-bf.yaml /etc/crowdsec/scenarios/http-probing.yaml || true
+cscli bouncers list
+cscli metrics
+
