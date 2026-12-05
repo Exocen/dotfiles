@@ -2,6 +2,7 @@
 Description=Start application stack units
 Wants=iostat-info.service pacman-auto-sync.timer mpd.service cliphist.service dunst.service squeekboard.service sway.service swayidle.service waybar.service
 After=network-online.target
+Before=sway.service
 
 [Service]
 Type=oneshot
