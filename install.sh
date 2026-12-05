@@ -184,9 +184,7 @@ dev_env_install() {
 					mkdir -p ~/.config/systemd/user/
 					cp -fr $LOCAL/user_conf/systemd_user_services/* ~/.config/systemd/user/
 					systemctl --user daemon-reload 1>>"$logFile" 2>&1
-					#TODO change that, no need to enable all, maybe use multi.service and enable it, also copy but not overwrite it, so if script reinstall config stays
-					#TODO one service to use them all
-					systemctl --user --now enable sway pacman-auto-sync.timer swayidle waybar iostat-info dunst squeekboard cliphist 1>>"$logFile" 2>&1
+					systemctl --user --now enable user-multi.service 1>>"$logFile" 2>&1
 					is_working "User units installed and enabled"
 					#Dark theme for gtk apps
 					gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark'
