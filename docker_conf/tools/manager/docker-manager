@@ -5,12 +5,14 @@ LOCKFILE="/var/run/$(basename "$0").lock"
 INTERVAL="15m"
 MAX_FAIL_SCORE=3
 LOCAL_DIR=$(dirname "$(readlink -f "$0")")
-USAGE="USAGE: $(basename "$0") start|stop|restart conf_file."
+USAGE="USAGE: $(basename "$0") start|restart conf_file | stop"
+SLEEP_PID=""
 
 declare -A CONTAINERS_FAIL
 
 safe_exit() {
 	echo "SIGTERM caught, stopping containers..."
+	[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null
 	docker_stop
 	rm -f "$LOCKFILE"
 	exit 0
@@ -48,8 +50,18 @@ error_handler() {
 	echo "$1 failed ($2)."
 	send_mail "$1" "$2"
 	cd "$LOCAL_DIR" && cd ../..
-	docker stop "$1" &>/dev/null && docker wait "$1" 1>/dev/null && echo "$1 stopped."
+	docker stop "$1" &>/dev/null && echo "$1 stopped."
+	wait_removed "$1"
 	"$1"/docker-run.sh
+}
+
+wait_removed() {
+	# containers run with --rm: wait for removal so the name can be reused
+	local i=30
+	while docker inspect "$1" &>/dev/null && [ "$i" -gt 0 ]; do
+		sleep 1
+		((i = i - 1))
+	done
 }
 
 build_container_fails() {
@@ -60,7 +72,10 @@ build_container_fails() {
 
 check_loop() {
 	while true; do
-		sleep $INTERVAL
+		# background sleep + wait so SIGTERM is handled immediately
+		sleep "$INTERVAL" &
+		SLEEP_PID=$!
+		wait "$SLEEP_PID"
 		for cont in $CONTAINERS; do
 			# if check pass : TMP / reset to 0
 			# if not maxfailscore : TMP / increment fail value -> will try to repair
@@ -87,17 +102,8 @@ docker_stop() {
 
 start() {
 	docker_start
-    docker update --cpus="0.9" $(docker ps -a -q)
+	docker update --cpus="0.9" $CONTAINERS 1>/dev/null
 	check_loop
-}
-
-stop() {
-	docker_stop
-}
-
-reload() {
-	stop
-	start
 }
 
 boot_check() {
@@ -106,11 +112,12 @@ boot_check() {
 		echo "msmtp not found, exiting."
 		exit 1
 	fi
-	[ "$#" -ne 2 ] && echo "$USAGE" && exit 1
 	if [[ "$1" == "stop" ]]; then
+		[ "$#" -gt 2 ] && echo "$USAGE" && exit 1
 		[ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null && echo "$(basename "$0") is already running, stopping it." && kill -15 "$(cat "$LOCKFILE")" 1>/dev/null
 		exit 0
 	else
+		[ "$#" -ne 2 ] && echo "$USAGE" && exit 1
 		[ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null && echo "$(basename "$0") is already running, restarting it." && kill -15 "$(cat "$LOCKFILE")" 1>/dev/null
 		i=10
 		while [ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null; do
@@ -126,13 +133,12 @@ boot_check() {
 }
 
 main() {
-	cd $LOCAL_DIR
+	cd "$LOCAL_DIR" || exit 1
 	source "$2"
 	build_container_fails
 	case $1 in
 	start) start ;;
 	restart) start ;;
-	stop) stop ;;
 	*) echo "$USAGE" ;;
 	esac
 }

@@ -3,13 +3,17 @@ Description=Docker manager
 Wants=docker.service
 Before=fail2ban.service
 After=network.target
-OnFailure=notify-email@%i.service
+OnFailure=notify-email@%n.service
 
 [Service]
 Type=simple
 
 ExecStart=docker-manager start vps-conf
-ExecStop=docker-manager stop vps-conf
+# SIGTERM only the main process: its trap stops the containers itself
+KillMode=mixed
+TimeoutStopSec=300
+Restart=on-failure
+RestartSec=30
 
 [Install]
 WantedBy=default.target
