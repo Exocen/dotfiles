@@ -24,7 +24,7 @@ x-vpn: &vpn
       restart: true
 
 networks:
-  # Created by docker-manager, nginx_certbot reaches the services by name on it
+  # Created by docker-manager
   user_network:
     external: true
 
@@ -36,14 +36,12 @@ services:
     build: ./nginx_certbot
     image: nginx_certbot_img:latest
     container_name: nginx_certbot
+    # Host network: real client IPs (IPv4 and IPv6), HTTP/3 without NAT, and traffic
+    # seen by the host firewall (CrowdSec bouncer). Proxied services publish on
+    # 127.0.0.1:<port>, see nginx-confs/nginx.conf.
+    network_mode: host
     environment:
       DOMAIN: ${DOMAIN:-localhost}
-    ports:
-      - "80:80"
-      - "443:443/tcp"
-      - "443:443/udp" # HTTP/3
-    networks:
-      - user_network
     volumes:
       - /docker-data/letsencrypt:/etc/letsencrypt/
       - /docker-data/nginx/static/:/usr/share/nginx:ro
@@ -101,6 +99,8 @@ services:
       # Written by vaultwarden/pre-start.sh when VW_ADMIN_PASS_ENABLED=1
       - path: /docker-data/secrets/vaultwarden.env
         required: false
+    ports:
+      - "127.0.0.1:8080:80" # nginx_certbot vw.DOMAIN
     volumes:
       - /docker-data/vaultwarden/:/data/
       - /etc/localtime:/etc/localtime:ro
@@ -116,6 +116,7 @@ services:
       USER_GID: 1000
     ports:
       - "22:22"
+      - "127.0.0.1:3000:3000" # nginx_certbot git.DOMAIN
     volumes:
       - /docker-data/gitea/:/data/
       - /etc/localtime:/etc/localtime:ro
@@ -152,6 +153,8 @@ services:
     <<: *common
     image: djmaze/snappymail
     container_name: snappymail
+    ports:
+      - "127.0.0.1:8888:8888" # nginx_certbot mail.DOMAIN
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/snappymail:/var/lib/snappymail
@@ -170,6 +173,7 @@ services:
     container_name: owncast
     ports:
       - "1935:1935"
+      - "127.0.0.1:8081:8080" # nginx_certbot stream.DOMAIN
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/owncast:/app/data
@@ -195,7 +199,7 @@ services:
       - path: /docker-data/secrets/filebrowser.env
         required: false
     ports:
-      - "${FILEBROWSER_PORT:-127.0.0.1:8085}:80"
+      - "${FILEBROWSER_PORT:-127.0.0.1:8085}:80" # nginx_certbot fb.DOMAIN
     volumes:
       - /docker-data/filebrowser:/home/filebrowser/data
       - ${FILEBROWSER_PATH:-/docker-data/filebrowser/folder}:/folder
