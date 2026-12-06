@@ -1,350 +1,309 @@
-#!/usr/bin/python3
-# Dependencies : mutagen, youtube_dl, ffmpeg
+#!/usr/bin/env python3
+"""ydl: keeps local copies of playlists up to date with yt-dlp, through gluetun.
+
+Parameters, re-read at each pass: /ydl/ydl-param.csv, one playlist per line
+    output_dir,playlist_id,format        (format: mp3, mp4 or mkv)
+Blank lines, lines starting with # and the OUTPUT_PATH header are ignored.
+
+Downloaded videos are tracked by id in /ydl/archive/<playlist_id>.txt (yt-dlp
+download archive). A legacy /ydl/db.json (titles) is migrated to it once.
+"""
 
 import csv
 import json
 import logging
+import os
 import re
-import shutil
 import subprocess
 import sys
-from os import listdir, path, utime
-from random import randint, seed
-from tempfile import TemporaryDirectory
-from time import sleep, time
-from mutagen import File, easyid3, id3
+import time
+import urllib.request
+from random import randint
 
-logging.basicConfig(stream=sys.stdout, level=logging.DEBUG)
+logging.basicConfig(
+    stream=sys.stdout,
+    level=os.environ.get("YDL_LOG_LEVEL", "INFO").upper(),
+    format="%(levelname)s %(message)s",
+)
 log = logging.getLogger("YDL")
 
-RETRY_COUNTER_MAX = 50
-POST_DL_COOLDOWN = 15
-ERROR_COOLDOWN = 30
-LOOP_COOLDOWN = 300
-DOCKER_DATA_PATH = "/ydl/"
-TMP_DIR = "/var/tmp"
-PARAMS_LOCATION = path.join(DOCKER_DATA_PATH, "ydl-param.csv")
-DEFAULT_USAGE = f"Multiline csv file usage -> output_dir , playlist_id, file_format(mp4,mkv,mp3) to {PARAMS_LOCATION}"
-FORMATS = ["mp4", "mkv", "mp3"]
-DB_PATH = path.join(DOCKER_DATA_PATH, "db.json")
+DATA_DIR = "/ydl"
+PARAMS_PATH = os.path.join(DATA_DIR, "ydl-param.csv")
+ARCHIVE_DIR = os.path.join(DATA_DIR, "archive")
+LEGACY_DB_PATH = os.path.join(DATA_DIR, "db.json")
+TMP_DIR = "/var/tmp/ydl"
+HEARTBEAT_PATH = "/tmp/ydl.heartbeat"  # checked by the compose healthcheck
+GLUETUN_API = "http://localhost:8000/v1"
+PIP = os.path.join(os.environ.get("VENV", "/opt/ydl-venv"), "bin", "pip")
+USAGE = f"{PARAMS_PATH}: one 'output_dir,playlist_id,format' per line, format in mp3, mp4, mkv"
+
+LOOP_COOLDOWN = 300  # s (+ random 0..300) between two passes
+SWITCH_COOLDOWN = 30  # s (+ random 0..30) after an IP switch
+MAX_SWITCHES = 3  # IP switches per playlist and per pass
+UPDATE_INTERVAL = 24 * 3600  # s, routine yt-dlp update
+FORCED_UPDATE_INTERVAL = 3600  # s, minimum between two updates forced by errors
+
+FORMATS = {
+    "mp3": ["-x", "--audio-format", "mp3"],
+    # mp4-native streams first (merged, not re-encoded), up to 1080p
+    "mp4": [
+        "-f", "bv*+ba/b",
+        "-S", "res:1080,ext:mp4:m4a",
+        "--merge-output-format", "mp4",
+        "--remux-video", "mp4",
+    ],
+    "mkv": ["-f", "bv*+ba/b", "--merge-output-format", "mkv", "--remux-video", "mkv"],
+}
+
+# yt-dlp output classification
+BLOCKED = re.compile(r"HTTP Error 429|Too Many Requests|not a bot|rate.?limit|try again later", re.I)
+NETWORK = re.compile(
+    r"timed out|Connection (reset|refused|aborted)|Remote end closed connection"
+    r"|Temporary failure in name resolution|Network is unreachable",
+    re.I,
+)
+OUTDATED = re.compile(
+    r"Unable to extract|nsig extraction failed|Signature extraction failed|please report this issue", re.I
+)
 
 
-class CmdException(Exception):
-    pass
+def heartbeat():
+    with open(HEARTBEAT_PATH, "a"):
+        os.utime(HEARTBEAT_PATH)
 
 
-class Main:
+def let_sleep(seconds, randomize=True):
+    if randomize:
+        seconds += randint(0, seconds)
+    log.debug(f"Sleeping for {seconds} second(s)")
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        heartbeat()
+        time.sleep(min(left, 60))
+
+
+def write_atomic(file_path, content):
+    tmp_path = f"{file_path}.tmp"
+    with open(tmp_path, "w") as tmp_file:
+        tmp_file.write(content)
+    os.replace(tmp_path, file_path)
+
+
+def archive_path(playlist_id):
+    return os.path.join(ARCHIVE_DIR, re.sub(r"[^\w-]", "_", playlist_id) + ".txt")
+
+
+def gluetun(method, route, data=None):
+    request = urllib.request.Request(
+        GLUETUN_API + route,
+        method=method,
+        data=json.dumps(data).encode() if data is not None else None,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        body = response.read()
+    return json.loads(body) if body else {}
+
+
+def public_ip():
+    try:
+        return gluetun("GET", "/publicip/ip").get("public_ip", "").strip() or "unknown"
+    except Exception as ip_error:
+        return f"unknown ({ip_error})"
+
+
+def read_params():
+    """[(output_dir, playlist_id, format)], invalid lines are logged and skipped."""
+    try:
+        with open(PARAMS_PATH, newline="") as csv_file:
+            rows = list(csv.reader(csv_file))
+    except OSError as read_error:
+        log.error(f"{read_error}. {USAGE}")
+        return []
+    params = []
+    for line_number, row in enumerate(rows, 1):
+        row = [field.strip() for field in row]
+        if not any(row) or row[0].startswith("#"):
+            continue
+        if line_number == 1 and row[0].upper() == "OUTPUT_PATH":
+            continue
+        if len(row) < 3 or not row[0] or not row[1] or row[2].lower() not in FORMATS:
+            log.warning(f"{PARAMS_PATH} line {line_number} ignored: {row}. {USAGE}")
+            continue
+        params.append((row[0], row[1], row[2].lower()))
+    return params
+
+
+class Ydl:
     def __init__(self):
-        self.playlist_id = None
-        self.playlist_path_location = None
-        self.params_list = self.get_param_list()
-        log.debug(f"Using new parameters -> {self.params_list}")
-        self.retry_counter = {}
-        self.db = {}
-        self.file_format = None
+        now = time.time()
+        self.last_update = now  # updated by docker-entrypoint.sh at start
+        self.last_forced_update = 0
 
-    def get_title_list(self):
-        log.debug(f"Getting titles from {DB_PATH}")
-        if path.exists(DB_PATH):
-            try:
-                with open(DB_PATH, newline="") as json_file:
-                    self.db = json.load(json_file)
-            except Exception as read_exception:
-                log.error(f"Error trying to read {DB_PATH}: {read_exception}")
-                self.db = {}
-
-    def write_title_list(self, done_list):
-        log.debug(f"Writing titles to {DB_PATH}")
-        self.db[self.playlist_id] = done_list
-        try:
-            with open(DB_PATH, "w", newline="") as json_file:
-                json_file.write(json.dumps(self.db))
-        except Exception as write_exception:
-            log.error(f"Error trying to write {DB_PATH}: {write_exception}")
-
-    def get_param_list(self):
-        rows = []
-        if path.exists(PARAMS_LOCATION):
-            with open(PARAMS_LOCATION, "r") as csvfile:
-                csvreader = csv.reader(csvfile)
-                # extracting each data row one by one
-                for row in csvreader:
-                    rows.append(row)
-                return rows
-        raise Exception(DEFAULT_USAGE)
-
-    def connection_error(self, dl_error):
-        self.retry_counter[self.playlist_id] = self.retry_counter[self.playlist_id] + 1
-        if self.retry_counter[self.playlist_id] < RETRY_COUNTER_MAX:
-            log.error(dl_error)
-            log.info(
-                f"Vpn reloading, {RETRY_COUNTER_MAX - self.retry_counter[self.playlist_id]} tries left"
-            )
-            log.info(f"Switching ip: {Main.getip()}")
-            try:
-                Main.run_process(
-                    [
-                        "curl",
-                        "-X",
-                        "PUT",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "http://localhost:8000/v1/vpn/status",
-                        "-H",
-                        "Content-Type: application/json",
-                        "-d",
-                        '{"status":"stopped"}',
-                    ]
-                )
-                Main.run_process(
-                    [
-                        "curl",
-                        "-X",
-                        "PUT",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "http://localhost:8000/v1/vpn/status",
-                        "-H",
-                        "Content-Type: application/json",
-                        "-d",
-                        '{"status":"running"}',
-                    ]
-                )
-            except CmdException as exception:
-                log.error(f"Error switching ip: {exception}")
-            Main.let_sleep(ERROR_COOLDOWN, True)
-            log.info(f"Ip: {Main.getip()}")
-        else:
-            raise dl_error
+    def update_ytdlp(self, forced=False):
+        """Routine (daily) or forced (extraction errors, at most hourly) update."""
+        now = time.time()
+        if forced:
+            if now - self.last_forced_update < FORCED_UPDATE_INTERVAL:
+                return False
+            self.last_forced_update = now
+        elif now - self.last_update < UPDATE_INTERVAL:
+            return False
+        self.last_update = now
+        log.info("Updating yt-dlp")
+        update = subprocess.run(
+            [PIP, "install", "--quiet", "--upgrade", "yt-dlp[default]"], capture_output=True, text=True
+        )
+        if update.returncode != 0:
+            log.error(f"yt-dlp update failed: {update.stderr.strip()}")
+            return False
+        version = subprocess.run(["yt-dlp", "--version"], capture_output=True, text=True).stdout.strip()
+        log.info(f"yt-dlp {version}")
+        return True
 
     @staticmethod
-    def run_process(cmd, islogging=True):
-        s = subprocess.run(cmd, capture_output=True, text=True)
-        if s.returncode != 0:
-            raise CmdException(s.stderr)
-        if s.stdout:
-            if islogging:
-                log.debug(s.stdout)
-            return s.stdout
-        return ""
+    def switch_ip():
+        log.info(f"Switching VPN server, current ip: {public_ip()}")
+        try:
+            gluetun("PUT", "/vpn/status", {"status": "stopped"})
+            time.sleep(5)
+            gluetun("PUT", "/vpn/status", {"status": "running"})
+        except Exception as switch_error:
+            log.error(f"Error switching ip: {switch_error}")
+        let_sleep(SWITCH_COOLDOWN)
+        log.info(f"New ip: {public_ip()}")
 
     @staticmethod
-    def getip(retry_getip=True):
-        try:
-            ip = json.loads(
-                Main.run_process(
-                    [
-                        "curl",
-                        "-X",
-                        "GET",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "http://localhost:8000/v1/publicip/ip",
-                    ],
-                    False,
-                )
-            )["public_ip"].strip()
-            if ip == "" and retry_getip:
-                Main.let_sleep(ERROR_COOLDOWN, True)
-                ip = Main.getip(False)
-            elif ip == "" :
-                raise Exception("no returned ip")
-            return ip
-        except Exception as ex:
-            log.error(f"Can't retrieve public ip: {ex}")
+    def run_ytdlp(cmd):
+        """Runs yt-dlp and logs its output. Returns ok, blocked, outdated or error."""
+        status = "ok"
+        with subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
+        ) as process:
+            for line in process.stdout:
+                line = line.rstrip()
+                if not line:
+                    continue
+                heartbeat()
+                if BLOCKED.search(line) or NETWORK.search(line):
+                    # Every next video would fail the same way: stop and switch ip
+                    log.warning(line)
+                    status = "blocked"
+                    process.terminate()
+                    break
+                if OUTDATED.search(line):
+                    status = "outdated"
+                if line.startswith("ERROR"):
+                    log.error(line)
+                elif line.startswith("WARNING"):
+                    log.warning(line)
+                else:
+                    log.info(line)
+        if status == "ok" and process.returncode != 0:
+            # Per-video errors (private, removed, geo-blocked...): skipped,
+            # retried at the next pass since they are not in the archive
+            status = "error"
+        return status
 
-    def dl_list(self, pid, tmpdirname):
-        if self.file_format == "mp3":
-            Main.run_process(
-                [
-                    "yt-dlp",
-                    "--quiet",
-                    "--extract-audio",
-                    "--audio-format",
-                    "mp3",
-                    "-o",
-                    tmpdirname + "/%(title)s",
-                    "--",
-                    pid,
-                ]
-            )
-        elif self.file_format == "mp4":
-            Main.run_process(
-                [
-                    "yt-dlp",
-                    "--quiet",
-                    "-f",
-                    "bestvideo[height<=?1080]",
-                    "--recode-video",
-                    "mp4",
-                    "-o",
-                    tmpdirname + "/%(title)s.%(ext)s",
-                    "--",
-                    pid,
-                ]
-            )
-        else:
-            Main.run_process(
-                [
-                    "yt-dlp",
-                    "--quiet",
-                    "--recode-video",
-                    self.file_format,
-                    "-o",
-                    tmpdirname + "/%(title)s.%(ext)s",
-                    "--",
-                    pid,
-                ]
-            )
+    def sync_playlist(self, output_dir, playlist_id, file_format):
+        log.info(f"Checking playlist {playlist_id} ({file_format}) -> {output_dir}")
+        cmd = [
+            "yt-dlp",
+            "--ignore-errors",
+            "--no-progress",
+            "--no-overwrites",
+            "--no-mtime",  # file date = download date
+            "--download-archive", archive_path(playlist_id),
+            "-P", f"home:{output_dir}",
+            "-P", f"temp:{TMP_DIR}",
+            "-o", "%(title)s.%(ext)s",
+            "--sleep-interval", "15",
+            "--max-sleep-interval", "30",
+            "--retries", "10",
+            "--fragment-retries", "10",
+            # "Artist - Title" (or //) to tags, file name keeps the full title
+            "--parse-metadata", r"title:(?P<meta_artist>.+?)\s*(?:-|//)\s*(?P<meta_title>.+)",
+            "--embed-metadata",
+            "--print", "after_move:Done: %(title)s",
+            *FORMATS[file_format],
+            "--",
+            playlist_id,
+        ]
+        switches = 0
+        while True:
+            status = self.run_ytdlp(cmd)
+            if status == "outdated" and self.update_ytdlp(forced=True):
+                continue
+            if status == "blocked" and switches < MAX_SWITCHES:
+                switches += 1
+                self.switch_ip()
+                continue
+            if status != "ok":
+                log.warning(f"{playlist_id}: pass finished with errors ({status}), retried next pass")
+            return
 
-    def extract_info(self):
-        log.debug(f"Checking playlist: {self.playlist_id}")
+    @staticmethod
+    def migrate_legacy_db():
+        """db.json ({playlist_id: [titles]}) -> yt-dlp archives ({extractor} {id} lines)."""
+        if not os.path.exists(LEGACY_DB_PATH):
+            return
         try:
-            cmd = [
-                "yt-dlp",
-                "--quiet",
-                "--flat-playlist",
-                "-J",
-                self.playlist_id,
+            with open(LEGACY_DB_PATH) as db_file:
+                db = json.load(db_file)
+        except Exception as db_error:
+            log.error(f"Unreadable {LEGACY_DB_PATH} ({db_error}), moved to {LEGACY_DB_PATH}.broken")
+            os.replace(LEGACY_DB_PATH, f"{LEGACY_DB_PATH}.broken")
+            return
+        remaining = {}
+        for playlist_id, titles in db.items():
+            if not titles or os.path.exists(archive_path(playlist_id)):
+                continue
+            listing = subprocess.run(
+                ["yt-dlp", "--flat-playlist", "-J", "--", playlist_id], capture_output=True, text=True
+            )
+            try:
+                entries = json.loads(listing.stdout).get("entries") or []
+            except json.JSONDecodeError:
+                log.warning(f"{playlist_id}: migration postponed, can't list it: {listing.stderr.strip()}")
+                remaining[playlist_id] = titles
+                continue
+            done = set(titles)
+            lines = [
+                f"{(entry.get('ie_key') or 'youtube').lower()} {entry['id']}\n"
+                for entry in entries
+                if entry and entry.get("id") and entry.get("title") in done
             ]
-            infos = json.loads(Main.run_process(cmd, False))
-            if "entries" not in infos:
-                raise Exception("Playlist check : No valid entries downloaded")
-            return infos
-        except Exception as extraction_error:
-            self.connection_error(extraction_error)
-            return
-
-    def tag_and_copy(self, audio_data, tmpdirname):
-        filenames = listdir(tmpdirname)
-        log.debug(f"Files : {filenames}")
-        if len(filenames) != 1:
-            raise Exception(f"One file should be present: {filenames}")
-        filepath = path.join(tmpdirname, filenames[0])
-        # if artist and audio -> use id3 tags
-        if self.file_format == "mp3" and audio_data.artist is not None:
-            try:
-                meta = easyid3.EasyID3(filepath)
-            except id3.ID3NoHeaderError:
-                meta = File(filepath, easy=True)
-                meta["title"] = audio_data.tagtitle
-                meta["artist"] = audio_data.artist
-                meta.save()
-        current_time = time()
-        utime(filepath, (current_time, current_time))
-        shutil.move(filepath, self.playlist_path_location)
-
-    def downloader(self):
-        # dl playlist info
-        infos = self.extract_info()
-
-        if infos is None:
-            return
-
-        # check existing
-        audio_data_list = []
-
-        for info in infos["entries"]:
-            if info["title"] is not None and info["title"] != "[Deleted video]":
-                audio_data_list.append(Audio_data(info["title"], info["id"]))
-
-        existing_title_list = self.db.get(self.playlist_id, [])
-
-        done_list = list(
-            filter(
-                lambda a: a in [b.title for b in audio_data_list], existing_title_list
-            )
-        )
-        audio_data_list = list(
-            filter(lambda a: a.title not in existing_title_list, audio_data_list)
-        )
-
-        # starting Dl and tag
-        if audio_data_list:
-            for audio_data in audio_data_list:
-                # new tmp dir every dl
-                loop = True
-                while loop:
-                    loop = False
-                    with TemporaryDirectory(dir=TMP_DIR) as tmpdirname:
-                        try:
-                            log.info("Downloading: " + audio_data.title)
-                            self.dl_list(audio_data.pid, tmpdirname)
-                            log.debug("Tag and copy: " + audio_data.title)
-                            self.tag_and_copy(audio_data, tmpdirname)
-                        except shutil.Error as mv_error:
-                            log.error(f"Move error: {mv_error}")
-                        except CmdException as dl_error:
-                            self.connection_error(dl_error)
-                            loop = True
-                # dl successfull or file already present, updating done list and db
-                done_list.append(audio_data.title)
-                self.write_title_list(done_list)
-                log.info("Done: " + audio_data.title)
-                self.retry_counter[self.playlist_id] = 0
-                Main.let_sleep(POST_DL_COOLDOWN, True)
-
-        # playlist update detected but no need to dl
-        elif set(existing_title_list) != set(done_list):
-            self.write_title_list(done_list)
-            self.retry_counter[self.playlist_id] = 0
-
-    def set_params(self, params):
-        self.playlist_path_location = params[0]
-        self.playlist_id = params[1]
-        if self.playlist_id not in self.retry_counter:
-            self.retry_counter[self.playlist_id] = 0
-        if self.playlist_id not in self.db:
-            self.db[self.playlist_id] = []
-        if params[2].lower() in FORMATS:
-            self.file_format = params[2].lower()
+            write_atomic(archive_path(playlist_id), "".join(lines))
+            log.info(f"{playlist_id}: {len(lines)} downloaded videos migrated from db.json")
+        if remaining:
+            write_atomic(LEGACY_DB_PATH, json.dumps(remaining))
         else:
-            raise Exception(DEFAULT_USAGE)
-
-    @staticmethod
-    def let_sleep(sleep_time, is_rnd=False):
-        if is_rnd:
-            sleep_time = sleep_time + randint(0, sleep_time)
-        log.debug("Sleeping for " + str(sleep_time) + " second(s)")
-        sleep(sleep_time)
+            os.replace(LEGACY_DB_PATH, f"{LEGACY_DB_PATH}.migrated")
+            log.info(f"Migration done, {LEGACY_DB_PATH} renamed to db.json.migrated")
 
     @staticmethod
     def check_dependencies():
-        try:
-            Main.run_process(["/usr/bin/ffmpeg", "-version"], False)
-            Main.run_process(["yt-dlp", "--version"], False)
-        except Exception as check_error:
-            log.error(f"Missing dependency: {check_error}")
-            exit(1)
+        for cmd in (["ffmpeg", "-version"], ["yt-dlp", "--version"], ["deno", "--version"]):
+            try:
+                subprocess.run(cmd, capture_output=True, check=True)
+            except (OSError, subprocess.CalledProcessError) as check_error:
+                log.error(f"Missing dependency {cmd[0]}: {check_error}")
+                sys.exit(1)
 
     def run(self):
-        log.info("YDL Starting")
-        log.debug(f"Starting on {Main.getip()}")
-        Main.check_dependencies()
-        seed()
-        self.get_title_list()
+        log.info(f"YDL starting on {public_ip()}")
+        self.check_dependencies()
+        os.makedirs(ARCHIVE_DIR, exist_ok=True)
+        os.makedirs(TMP_DIR, exist_ok=True)
         while True:
-            for params in self.params_list:
-                self.set_params(params)
-                self.downloader()
-            Main.let_sleep(LOOP_COOLDOWN, True)
-
-
-class Audio_data:
-    def __init__(self, title, pid):
-        self.title = title
-        self.pid = pid
-        parsed_title = re.findall(r"(.*?)\s*(-|//)\s*(.*)", title)
-        if len(parsed_title) > 0 and len(parsed_title[0]) == 3:
-            self.artist = parsed_title[0][0]
-            self.tagtitle = parsed_title[0][2]
-        else:
-            self.artist = None
-            self.tagtitle = None
+            heartbeat()
+            self.update_ytdlp()
+            params = read_params()
+            self.migrate_legacy_db()
+            for output_dir, playlist_id, file_format in params:
+                self.sync_playlist(output_dir, playlist_id, file_format)
+            let_sleep(LOOP_COOLDOWN)
 
 
 if __name__ == "__main__":
-    Main().run()
+    Ydl().run()

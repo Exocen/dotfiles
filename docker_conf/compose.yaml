@@ -317,16 +317,20 @@ services:
     build: ./ydl
     image: ydl_img:latest
     container_name: ydl
+    # Files owned by the user, not root (ydl/pre-start.sh fixes older ones)
+    user: "1000:1000"
     volumes:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/ydl/:/ydl
       - ${YDL_MUSIC_PATH:-/docker-data/ydl/music}:/data
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f ydl || exit 1"]
-      interval: 30s
+      # Heartbeat touched by ydl while working or waiting: stuck for 2h = unhealthy
+      test: ["CMD-SHELL", "find /tmp/ydl.heartbeat -mmin -120 | grep -q ."]
+      interval: 5m
       timeout: 10s
-      retries: 3
+      retries: 2
+      start_period: 5m
 
   # ---------------------------------------------------------------- Other
 

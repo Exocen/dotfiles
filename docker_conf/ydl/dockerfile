@@ -1,9 +1,21 @@
 FROM denoland/deno:alpine
+# ffmpeg: merge/convert, deno: YouTube JS challenges (yt-dlp-ejs, in yt-dlp[default])
 
-RUN apk add --update-cache python3 py3-pip git ffmpeg curl
-RUN pip3 install --root-user-action=ignore --break-system-packages yt-dlp mutagen
+RUN apk add --no-cache python3 py3-pip ffmpeg
 
-WORKDIR /root/
-COPY docker-entrypoint.sh ydl /root/
+# yt-dlp in a venv owned by the runtime user (1000): updatable without root
+ENV VENV=/opt/ydl-venv \
+    HOME=/home/ydl \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONUNBUFFERED=1
+ENV PATH="$VENV/bin:$PATH"
+RUN python3 -m venv "$VENV" \
+    && pip install "yt-dlp[default]" \
+    && mkdir -p "$HOME" \
+    && chown -R 1000:1000 "$VENV" "$HOME"
+
+WORKDIR /opt/ydl
+COPY docker-entrypoint.sh ydl /opt/ydl/
 RUN chmod +x docker-entrypoint.sh ydl
-ENTRYPOINT ["/root/docker-entrypoint.sh"]
+ENTRYPOINT ["/opt/ydl/docker-entrypoint.sh"]
