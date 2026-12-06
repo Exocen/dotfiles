@@ -1,0 +1,18 @@
+#!/bin/bash
+# Use with ssh-backup (run on the docker host): writes a tgz of /docker-data on stdout.
+# Running docker_conf containers are paused during the archive so their files
+# (sqlite, mail state...) are consistent; docker-manager ignores paused containers.
+
+PAUSED=$(docker ps -q --filter "label=com.docker.compose.project=docker_conf" --filter "status=running")
+
+unpause() {
+	# shellcheck disable=SC2086
+	[ -n "$PAUSED" ] && docker unpause $PAUSED 1>/dev/null
+	PAUSED=""
+}
+trap unpause EXIT
+trap 'exit 1' HUP INT TERM
+
+# shellcheck disable=SC2086
+[ -n "$PAUSED" ] && docker pause $PAUSED 1>/dev/null
+cd / && tar --warning='no-file-ignored' -cz docker-data

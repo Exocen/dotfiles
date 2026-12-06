@@ -5,6 +5,36 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    name: Lint docker_conf (shellcheck + compose)
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:latest
+
+    steps:
+      - name: Étape Préparatoire - Installation des outils de lint
+        run: |
+          apt-get update && apt-get install -y git shellcheck docker-compose-v2
+
+      - name: Étape 1 - Private Git Clone
+        env:
+          PRIVATE_TOKEN: ${{ secrets.GITEATOKEN }}
+        run: |
+          GITEA_HOST=$(echo "${{ gitea.server_url }}" | sed -e 's|https://||' -e 's|http://||')
+          git clone https://oauth2:${PRIVATE_TOKEN}@${GITEA_HOST}/${{ gitea.repository }}.git .
+          git checkout ${{ gitea.sha }}
+
+      - name: Étape 2 - Shellcheck
+        # Every script of docker_conf, found by shebang. Severity "error" for now:
+        # raise to "warning" once the older scripts are cleaned up.
+        run: |
+          grep -rlE '^#!.*(ba)?sh' docker_conf | xargs shellcheck --severity=error
+
+      - name: Étape 3 - Compose
+        # Parses, merges and interpolates compose.yaml (no daemon needed)
+        run: |
+          docker compose -f docker_conf/compose.yaml config --quiet
+
   check:
     name: Run docker tester for install.sh
     runs-on: ubuntu-latest

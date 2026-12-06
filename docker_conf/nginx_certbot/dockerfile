@@ -1,5 +1,4 @@
 FROM nginx:mainline-alpine
-ARG DOMAIN
 
 VOLUME /etc/letsencrypt/
 VOLUME /usr/share/nginx
@@ -12,7 +11,6 @@ RUN mkdir -p /etc/letsencrypt
 WORKDIR /root/
 COPY web-engine.sh certbot-renew.sh supervisord-run.sh supervisord.conf /root/
 COPY nginx-confs /root/nginx-confs
-RUN find . -type f -print0 | xargs -0 sed -i 's/\[DOMAIN\]/'$DOMAIN'/g'
 RUN chmod +x certbot-renew.sh web-engine.sh supervisord-run.sh
 
 HEALTHCHECK --interval=30m CMD [ -e /var/run/nginx.pid ] || exit 1

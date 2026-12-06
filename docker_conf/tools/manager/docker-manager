@@ -3,7 +3,8 @@
 # Services are defined in docker_conf/compose.yaml, the conf file selects them (CONTAINERS).
 
 LOCKFILE="/var/run/$(basename "$0").lock"
-INTERVAL="15m"
+SWEEP_INTERVAL=900 # seconds, full check catching what produced no event
+DIE_GRACE=60       # seconds, lets the restart policy act before checking a dead container
 MAX_FAIL_SCORE=3
 LOCAL_DIR=$(dirname "$(readlink -f "$0")")
 DOCKER_CONF_DIR=$(readlink -f "$LOCAL_DIR/../..")
@@ -13,7 +14,8 @@ COMPOSE_CMD=()
 NETWORK="user_network"
 NETWORK_SUBNET="10.0.0.0/8"
 USAGE="USAGE: $(basename "$0") start|restart|update conf_file | stop"
-SLEEP_PID=""
+EVENTS_FD=""
+EVENTS_PID=""
 
 declare -A CONTAINERS_FAIL
 
@@ -51,7 +53,7 @@ check_compose() {
 
 safe_exit() {
 	echo "SIGTERM caught, stopping containers..."
-	[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null
+	[ -n "$EVENTS_PID" ] && kill "$EVENTS_PID" 2>/dev/null
 	docker_stop
 	rm -f "$LOCKFILE"
 	exit 0
@@ -79,22 +81,17 @@ dependents() {
 
 refresh_score() {
 	# $1 cont name / $2 score
-	if docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null | grep -P "^starting$" &>/dev/null; then
+	local state health
+	read -r state health < <(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1" 2>/dev/null)
+	if [ "$state" = "paused" ] || [ "$health" = "starting" ]; then
+		# paused by a backup (docker-data-archive) or still starting: unchanged
 		echo "$2"
-	elif docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null | grep -P "^unhealthy$" &>/dev/null; then
-		if [ "$2" -lt $MAX_FAIL_SCORE ]; then
-			echo $(($2 + 1))
-		else
-			echo "$2"
-		fi
-	elif ! docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null | grep -P "^running$" &>/dev/null; then
-		if [ "$2" -lt $MAX_FAIL_SCORE ]; then
-			echo $(($2 + 1))
-		else
-			echo "$2"
-		fi
-	else
+	elif [ "$state" = "running" ] && [ "$health" != "unhealthy" ]; then
 		echo 0
+	elif [ "$2" -lt $MAX_FAIL_SCORE ]; then
+		echo $(($2 + 1))
+	else
+		echo "$2"
 	fi
 }
 
@@ -114,20 +111,58 @@ build_container_fails() {
 	done
 }
 
+check_container() {
+	# if check pass : reset to 0
+	# if not maxfailscore : increment fail value -> will try to repair
+	# if maxfailscore : same value -> no repair
+	local score
+	score=$(refresh_score "$1" "${CONTAINERS_FAIL[$1]}")
+	[ "$score" -gt "${CONTAINERS_FAIL[$1]}" ] && error_handler "$1" "$score"
+	CONTAINERS_FAIL[$1]=$score
+}
+
+start_events() {
+	# Health changes and crashes of the project containers, one "name action" per line
+	exec {EVENTS_FD}< <(docker events --filter type=container \
+		--filter "label=com.docker.compose.project=docker_conf" \
+		--filter event=health_status --filter event=die \
+		--format '{{.Actor.Attributes.name}} {{.Action}}')
+	EVENTS_PID=$!
+}
+
 check_loop() {
+	local name action now cont next_sweep=$((SECONDS + SWEEP_INTERVAL))
+	local -A pending # container -> time of its check
+	start_events
 	while true; do
-		# background sleep + wait so SIGTERM is handled immediately
-		sleep "$INTERVAL" &
-		SLEEP_PID=$!
-		wait "$SLEEP_PID"
-		for cont in $CONTAINERS; do
-			# if check pass : TMP / reset to 0
-			# if not maxfailscore : TMP / increment fail value -> will try to repair
-			# if maxfailscore : TMP / same value -> no repair
-			TMP=$(refresh_score "$cont" "${CONTAINERS_FAIL[$cont]}")
-			[ "$TMP" -gt "${CONTAINERS_FAIL[$cont]}" ] && error_handler "$cont" "$TMP"
-			CONTAINERS_FAIL[$cont]=$TMP
+		# short timeout: pending checks, sweep and SIGTERM are handled within 10s
+		if read -r -t 10 -u "$EVENTS_FD" name action; then
+			if [ -n "${CONTAINERS_FAIL[$name]+x}" ]; then
+				case $action in
+				die) pending[$name]=$((SECONDS + DIE_GRACE)) ;;
+				*) pending[$name]=$SECONDS ;; # health_status: healthy|unhealthy|starting
+				esac
+			fi
+		elif [ $? -le 128 ]; then
+			# not a timeout: the stream ended (docker restarted?), reopen it
+			echo "docker events stream lost, reopening."
+			kill "$EVENTS_PID" 2>/dev/null
+			sleep 10
+			start_events
+		fi
+		now=$SECONDS
+		for cont in "${!pending[@]}"; do
+			if [ "${pending[$cont]}" -le "$now" ]; then
+				unset "pending[$cont]"
+				check_container "$cont"
+			fi
 		done
+		if [ "$now" -ge "$next_sweep" ]; then
+			for cont in $CONTAINERS; do
+				check_container "$cont"
+			done
+			next_sweep=$((now + SWEEP_INTERVAL))
+		fi
 	done
 }
 

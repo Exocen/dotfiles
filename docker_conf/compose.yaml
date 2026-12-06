@@ -24,7 +24,7 @@ x-vpn: &vpn
       restart: true
 
 networks:
-  # Created by docker-manager (static IPs used by nginx_certbot's proxy_pass)
+  # Created by docker-manager, nginx_certbot reaches the services by name on it
   user_network:
     external: true
 
@@ -33,13 +33,17 @@ services:
 
   nginx_certbot:
     <<: *common
-    build:
-      context: ./nginx_certbot
-      args:
-        DOMAIN: ${DOMAIN:-localhost}
+    build: ./nginx_certbot
     image: nginx_certbot_img:latest
     container_name: nginx_certbot
-    network_mode: host
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443/tcp"
+      - "443:443/udp" # HTTP/3
+    networks:
+      - user_network
     volumes:
       - /docker-data/letsencrypt:/etc/letsencrypt/
       - /docker-data/nginx/static/:/usr/share/nginx:ro
@@ -101,8 +105,7 @@ services:
       - /docker-data/vaultwarden/:/data/
       - /etc/localtime:/etc/localtime:ro
     networks:
-      user_network:
-        ipv4_address: 10.0.0.80
+      - user_network
 
   gitea:
     <<: *common
@@ -117,8 +120,7 @@ services:
       - /docker-data/gitea/:/data/
       - /etc/localtime:/etc/localtime:ro
     networks:
-      user_network:
-        ipv4_address: 10.0.0.81
+      - user_network
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:3000/api/healthz || exit 1"]
       interval: 30s
@@ -154,8 +156,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/snappymail:/var/lib/snappymail
     networks:
-      user_network:
-        ipv4_address: 10.0.0.82
+      - user_network
     healthcheck:
       test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8888 || exit 1"]
       interval: 30s
@@ -173,8 +174,7 @@ services:
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/owncast:/app/data
     networks:
-      user_network:
-        ipv4_address: 10.0.0.84
+      - user_network
     healthcheck:
       test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080 || exit 1"]
       interval: 1m
@@ -200,8 +200,7 @@ services:
       - /docker-data/filebrowser:/home/filebrowser/data
       - ${FILEBROWSER_PATH:-/docker-data/filebrowser/folder}:/folder
     networks:
-      user_network:
-        ipv4_address: 10.0.0.85
+      - user_network
 
   # ---------------------------------------------------------------- VPN (tun)
 
@@ -212,10 +211,12 @@ services:
     # Healthcheck built into the image
     cap_add: [NET_ADMIN]
     ports:
-      - "5800:5800"         # jdownloader2
-      - "6800:6800"         # firefox
-      - "8384:8384"         # syncthing
-      - "9091:9091"         # transmission
+      # Web UIs without auth: localhost only by default (VPN_UI_BIND)
+      - "${VPN_UI_BIND:-127.0.0.1}:5800:5800" # jdownloader2
+      - "${VPN_UI_BIND:-127.0.0.1}:6800:6800" # firefox
+      - "${VPN_UI_BIND:-127.0.0.1}:8384:8384" # syncthing
+      - "${VPN_UI_BIND:-127.0.0.1}:9091:9091" # transmission
+      # Syncthing protocol: must stay reachable
       - "21027:21027/udp"   # syncthing
       - "22000:22000/tcp"   # syncthing
       - "22000:22000/udp"   # syncthing
@@ -248,30 +249,42 @@ services:
 
   jdownloader2:
     <<: [*common, *vpn]
-    build: ./jdownloader2
-    image: jdownloader2_img:latest
+    image: jlesage/jdownloader-2
     container_name: jdownloader2
-    # Healthcheck in jdownloader2/dockerfile
+    mem_limit: ${JDOWNLOADER_MEM_LIMIT:-2g}
     environment:
       PUID: 1000
       PGID: 1000
       KEEP_APP_RUNNING: 1
       DARK_MODE: 1
+      # Installed at each start by the base image (reco.sh and healthcheck need curl)
+      INSTALL_PACKAGES: curl
     volumes:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
       - /docker-data-nobackup/jdownloader2/config/:/config
       - ${JDOWNLOADER_DL_PATH:-/docker-data/jdownloader2/dl/}:/output
+      # VPN IP switch, set as reconnect script in JDownloader
+      - ./jdownloader2/reco.sh:/root/reco.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -s http://localhost:5800 1>/dev/null && ping -c 1 1.1.1.1 1>/dev/null || exit 1"]
+      interval: 5m
+      start_period: 5m
 
   syncthing:
     <<: [*common, *vpn]
-    build: ./syncthing
-    image: syncthing_img:latest
+    image: syncthing/syncthing:latest
     container_name: syncthing
-    # Healthcheck in syncthing/dockerfile
     environment:
       PUID: 1000
       PGID: 1000
+      STDATADIR: /var/syncthing/data
+      STCONFDIR: /var/syncthing/config
+      STHOMEDIR: ""
+    healthcheck:
+      # Image check + VPN still up
+      test: ["CMD-SHELL", "curl -fkLsS -m 2 127.0.0.1:8384/rest/noauth/health | grep -q OK && ping -c 1 1.1.1.1 1>/dev/null || exit 1"]
+      interval: 1m
     volumes:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
@@ -283,6 +296,7 @@ services:
     <<: [*common, *vpn]
     image: jlesage/firefox
     container_name: firefox
+    mem_limit: ${FIREFOX_MEM_LIMIT:-2g}
     environment:
       KEEP_APP_RUNNING: 1
       DARK_MODE: 1
@@ -315,6 +329,7 @@ services:
     <<: *common
     image: ollama/ollama:rocm
     container_name: ollama
+    mem_limit: ${OLLAMA_MEM_LIMIT:-16g}
     # GPU access through the devices only, no --privileged
     devices:
       - /dev/kfd

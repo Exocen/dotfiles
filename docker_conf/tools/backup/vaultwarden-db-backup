@@ -13,7 +13,8 @@ MAX_BACKUP=10
 
 rotate_backup() {
     if [ "$(ls -rt $BACKUP_PATH/*.sqlite3 2>/dev/null | wc -l)" -ge $MAX_BACKUP ] ; then
-        rm -v -- "$(find $BACKUP_PATH/*.sqlite3 -type f | head -1)" && rotate_backup
+        # oldest first (names contain no spaces: db_date.sqlite3)
+        rm -v -- "$(ls -1tr $BACKUP_PATH/*.sqlite3 | head -1)" && rotate_backup
     fi
 }
 
