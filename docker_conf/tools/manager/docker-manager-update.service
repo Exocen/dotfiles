@@ -1,0 +1,9 @@
+[Unit]
+Description=Docker manager images update
+Wants=docker.service
+After=network-online.target docker.service
+OnFailure=notify-email@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=docker-manager update vps-conf

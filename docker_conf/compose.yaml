@@ -1,0 +1,332 @@
+# Driven by tools/manager/docker-manager: it sources a conf file (vps-conf, tun-conf),
+# runs <service>/pre-start.sh hooks, then `docker compose up -d $CONTAINERS`.
+#
+# Variables are interpolated for every service, even unselected ones:
+# always give a non-empty default (${VAR:-default}), never ${VAR:?}.
+# Required variables are checked by each service's pre-start.sh instead.
+
+name: docker_conf
+
+x-common: &common
+  restart: unless-stopped
+  cpus: 0.9
+  logging:
+    driver: journald
+    options:
+      tag: "{{.Name}}"
+
+# Services sharing gluetun's network namespace (all traffic through the VPN)
+x-vpn: &vpn
+  network_mode: service:gluetun
+  depends_on:
+    gluetun:
+      condition: service_healthy
+      restart: true
+
+networks:
+  # Created by docker-manager (static IPs used by nginx_certbot's proxy_pass)
+  user_network:
+    external: true
+
+services:
+  # ---------------------------------------------------------------- VPS
+
+  nginx_certbot:
+    <<: *common
+    build:
+      context: ./nginx_certbot
+      args:
+        DOMAIN: ${DOMAIN:-localhost}
+    image: nginx_certbot_img:latest
+    container_name: nginx_certbot
+    network_mode: host
+    volumes:
+      - /docker-data/letsencrypt:/etc/letsencrypt/
+      - /docker-data/nginx/static/:/usr/share/nginx:ro
+      - /docker-data/nginx/htpasswd:/etc/nginx/htpasswd:ro
+      - /etc/localtime:/etc/localtime:ro
+      - ${NGINX_FILEBROWSER_PATH:-/dev/null}:/usr/share/nginx_local:ro
+
+  mail_server:
+    <<: *common
+    image: mailserver/docker-mailserver
+    container_name: mail_server
+    hostname: ${MAIL_DOMAIN:-mail.${DOMAIN:-localhost}}
+    cap_add: [NET_ADMIN]
+    ports:
+      - "25:25"
+      - "465:465"
+      - "993:993"
+      - "4190:4190"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data/dms/mail-data:/var/mail
+      - /docker-data/dms/mail-state:/var/mail-state
+      - /docker-data/dms/mail-logs:/var/log/mail
+      - /docker-data/dms/config:/tmp/docker-mailserver
+      - /docker-data/letsencrypt:/etc/letsencrypt
+    environment:
+      ENABLE_FAIL2BAN: 1
+      SSL_TYPE: letsencrypt
+      PERMIT_DOCKER: none
+      ONE_DIR: 1
+      ENABLE_CLAMAV: 0
+      ENABLE_SPAMASSASSIN: 1
+      SPOOF_PROTECTION: 1
+      ENABLE_MANAGESIEVE: 1
+      POSTMASTER_ADDRESS: ${POSTMASTER_ADDRESS:-postmaster@example.com}
+      ENABLE_UPDATE_CHECK: 1
+      PFLOGSUMM_TRIGGER: logrotate
+      LOGWATCH_INTERVAL: weekly
+      ENABLE_OPENDKIM: 1
+      ENABLE_OPENDMARC: 1
+      ENABLE_POLICYD_SPF: 1
+    healthcheck:
+      test: ["CMD-SHELL", "ss --listening --tcp | grep -P 'LISTEN.+:smtp' || exit 1"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 3m
+
+  vaultwarden:
+    <<: *common
+    image: vaultwarden/server:latest-alpine
+    container_name: vaultwarden
+    # Healthcheck built into the image
+    env_file:
+      # Written by vaultwarden/pre-start.sh when VW_ADMIN_PASS_ENABLED=1
+      - path: /docker-data/secrets/vaultwarden.env
+        required: false
+    volumes:
+      - /docker-data/vaultwarden/:/data/
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      user_network:
+        ipv4_address: 10.0.0.80
+
+  gitea:
+    <<: *common
+    image: gitea/gitea
+    container_name: gitea
+    environment:
+      USER_UID: 1000
+      USER_GID: 1000
+    ports:
+      - "22:22"
+    volumes:
+      - /docker-data/gitea/:/data/
+      - /etc/localtime:/etc/localtime:ro
+    networks:
+      user_network:
+        ipv4_address: 10.0.0.81
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/healthz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    # /docker-data/gitea/gitea/conf/app.ini
+    ## allow push to create
+    # Repository
+    #   ENABLE_PUSH_CREATE_ORG = true
+    ## disable http auth (allow ssh)
+    # Service
+    #   ENABLE_BASIC_AUTHENTICATION = false
+    # Server
+    #   SSH_PORT = 2222
+
+  gitea_runner:
+    <<: *common
+    image: docker.io/gitea/runner:latest
+    container_name: gitea_runner
+    environment:
+      GITEA_INSTANCE_URL: https://git.${DOMAIN:-localhost}
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_RUNNER_TOKEN:-}
+      GITEA_RUNNER_NAME: runner1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  snappymail:
+    <<: *common
+    image: djmaze/snappymail
+    container_name: snappymail
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data/snappymail:/var/lib/snappymail
+    networks:
+      user_network:
+        ipv4_address: 10.0.0.82
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8888 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  owncast:
+    <<: *common
+    image: owncast/owncast:latest
+    container_name: owncast
+    ports:
+      - "1935:1935"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data/owncast:/app/data
+    networks:
+      user_network:
+        ipv4_address: 10.0.0.84
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080 || exit 1"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+      start_period: 1m
+
+  # Behind nginx_certbot (fb.DOMAIN) on the VPS, or standalone without auth:
+  # filebrowser/pre-start.sh picks the config, FILEBROWSER_PORT picks the exposure
+  # (localhost only by default: without auth, never publish it on all interfaces).
+  filebrowser:
+    <<: *common
+    image: ghcr.io/gtsteffaniak/filebrowser:stable
+    container_name: filebrowser
+    user: "1000:1000"
+    env_file:
+      # Written by filebrowser/pre-start.sh
+      - path: /docker-data/secrets/filebrowser.env
+        required: false
+    ports:
+      - "${FILEBROWSER_PORT:-127.0.0.1:8085}:80"
+    volumes:
+      - /docker-data/filebrowser:/home/filebrowser/data
+      - ${FILEBROWSER_PATH:-/docker-data/filebrowser/folder}:/folder
+    networks:
+      user_network:
+        ipv4_address: 10.0.0.85
+
+  # ---------------------------------------------------------------- VPN (tun)
+
+  gluetun:
+    <<: *common
+    image: qmcgaw/gluetun
+    container_name: gluetun
+    # Healthcheck built into the image
+    cap_add: [NET_ADMIN]
+    ports:
+      - "5800:5800"         # jdownloader2
+      - "6800:6800"         # firefox
+      - "8384:8384"         # syncthing
+      - "9091:9091"         # transmission
+      - "21027:21027/udp"   # syncthing
+      - "22000:22000/tcp"   # syncthing
+      - "22000:22000/udp"   # syncthing
+    volumes:
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      VPN_SERVICE_PROVIDER: ${VPN_PROVIDER:-}
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSE:-}
+      HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"none"}'
+      SERVER_COUNTRIES: ${VPN_COUNTRY:-SWEDEN}
+
+  transmission:
+    <<: [*common, *vpn]
+    image: lscr.io/linuxserver/transmission:latest
+    container_name: transmission
+    environment:
+      PUID: 1000
+      PGID: 1000
+    volumes:
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data/transmission/config/:/config
+      - ${TRANSMISSION_DL_PATH:-/docker-data/transmission/dl/}:/downloads
+    healthcheck:
+      test: ["CMD-SHELL", "curl --silent --fail 1.1.1.1 1>/dev/null && curl --silent --fail localhost:9091 1>/dev/null || exit 1"]
+      start_period: 5m
+
+  jdownloader2:
+    <<: [*common, *vpn]
+    build: ./jdownloader2
+    image: jdownloader2_img:latest
+    container_name: jdownloader2
+    # Healthcheck in jdownloader2/dockerfile
+    environment:
+      PUID: 1000
+      PGID: 1000
+      KEEP_APP_RUNNING: 1
+      DARK_MODE: 1
+    volumes:
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data-nobackup/jdownloader2/config/:/config
+      - ${JDOWNLOADER_DL_PATH:-/docker-data/jdownloader2/dl/}:/output
+
+  syncthing:
+    <<: [*common, *vpn]
+    build: ./syncthing
+    image: syncthing_img:latest
+    container_name: syncthing
+    # Healthcheck in syncthing/dockerfile
+    environment:
+      PUID: 1000
+      PGID: 1000
+    volumes:
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data/syncthing/config:/var/syncthing/config
+      - /docker-data-nobackup/syncthing/data:/var/syncthing/data
+      - ${SYNCTHING_PATH:-/docker-data/syncthing/root/}:/data1
+
+  firefox:
+    <<: [*common, *vpn]
+    image: jlesage/firefox
+    container_name: firefox
+    environment:
+      KEEP_APP_RUNNING: 1
+      DARK_MODE: 1
+      WEB_LISTENING_PORT: 6800
+      VNC_LISTENING_PORT: 6900
+    volumes:
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data-nobackup/firefox/:/config:rw
+
+  ydl:
+    <<: [*common, *vpn]
+    build: ./ydl
+    image: ydl_img:latest
+    container_name: ydl
+    volumes:
+      - /etc/timezone:/etc/timezone:ro
+      - /etc/localtime:/etc/localtime:ro
+      - /docker-data/ydl/:/ydl
+      - ${YDL_MUSIC_PATH:-/docker-data/ydl/music}:/data
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f ydl || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ---------------------------------------------------------------- Other
+
+  ollama:
+    <<: *common
+    image: ollama/ollama:rocm
+    container_name: ollama
+    # GPU access through the devices only, no --privileged
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    ports:
+      # API without auth: localhost only by default
+      - "${OLLAMA_PORT:-127.0.0.1:11434}:11434"
+    volumes:
+      - /docker-data/ollama:/root/.ollama
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: 10.3.0
+      OLLAMA_FLASH_ATTENTION: 1
+      OLLAMA_KV_CACHE_TYPE: q8_0
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_CONTEXT_LENGTH: 16384

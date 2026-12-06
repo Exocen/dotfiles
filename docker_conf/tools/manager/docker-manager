@@ -1,14 +1,53 @@
 #!/bin/bash
 # Should be runned by systemd with network dependency and fail to mail
+# Services are defined in docker_conf/compose.yaml, the conf file selects them (CONTAINERS).
 
 LOCKFILE="/var/run/$(basename "$0").lock"
 INTERVAL="15m"
 MAX_FAIL_SCORE=3
 LOCAL_DIR=$(dirname "$(readlink -f "$0")")
-USAGE="USAGE: $(basename "$0") start|restart conf_file | stop"
+DOCKER_CONF_DIR=$(readlink -f "$LOCAL_DIR/../..")
+COMPOSE_FILE="$DOCKER_CONF_DIR/compose.yaml"
+COMPOSE_MIN_VERSION="2.24.0" # env_file required:false, depends_on restart
+COMPOSE_CMD=()
+NETWORK="user_network"
+NETWORK_SUBNET="10.0.0.0/8"
+USAGE="USAGE: $(basename "$0") start|restart|update conf_file | stop"
 SLEEP_PID=""
 
 declare -A CONTAINERS_FAIL
+
+compose() {
+	"${COMPOSE_CMD[@]}" -f "$COMPOSE_FILE" "$@"
+}
+
+check_compose() {
+	# Sets COMPOSE_CMD: plugin (docker compose) first, then standalone binary (docker-compose)
+	local version
+	if ! command -v docker &>/dev/null; then
+		echo "Error: docker not found, exiting."
+		exit 1
+	fi
+	if docker compose version &>/dev/null; then
+		COMPOSE_CMD=(docker compose)
+	elif command -v docker-compose &>/dev/null; then
+		COMPOSE_CMD=(docker-compose)
+	else
+		echo "Error: docker compose not found (neither 'docker compose' plugin nor 'docker-compose' binary), exiting."
+		echo "Install it: 'pacman -S docker-compose' (Arch) or 'apt install docker-compose-plugin' (Debian/Ubuntu)."
+		exit 1
+	fi
+	version=$("${COMPOSE_CMD[@]}" version --short 2>/dev/null)
+	version=${version#v}
+	if [ -z "$version" ]; then
+		echo "Error: can't read '${COMPOSE_CMD[*]}' version, exiting."
+		exit 1
+	fi
+	if [ "$(printf '%s\n%s\n' "$COMPOSE_MIN_VERSION" "$version" | sort -V | head -n1)" != "$COMPOSE_MIN_VERSION" ]; then
+		echo "Error: '${COMPOSE_CMD[*]}' $version is too old, $COMPOSE_MIN_VERSION or newer required, exiting."
+		exit 1
+	fi
+}
 
 safe_exit() {
 	echo "SIGTERM caught, stopping containers..."
@@ -22,6 +61,20 @@ send_mail() {
 	message=$(journalctl -b CONTAINER_NAME="$1" | tail)
 	message2=$(journalctl -b -u docker-manager | tail)
 	echo -e "Subject:$1 Failure $2\n$message\n\n$message2" | msmtp "$FAIL_MAIL" && echo "Mail sended to $FAIL_MAIL."
+}
+
+run_hook() {
+	# $1 service / $2 hook (pre-start|post-start), a failing pre-start skips the service
+	local hook="$DOCKER_CONF_DIR/$1/$2.sh"
+	[ -x "$hook" ] || return 0
+	(cd "$DOCKER_CONF_DIR/$1" && "$hook")
+}
+
+dependents() {
+	# services depending on $1 (e.g. sharing gluetun's network): recreated with it
+	docker ps -a --filter "label=com.docker.compose.project=docker_conf" \
+		--format '{{.Label "com.docker.compose.service"}} {{.Label "com.docker.compose.depends_on"}}' |
+		awk -v s="$1" '{ n = split($2, d, ","); for (i = 1; i <= n; i++) if (index(d[i], s ":") == 1) print $1 }'
 }
 
 refresh_score() {
@@ -49,19 +102,10 @@ error_handler() {
 	# $1 cont name / $2 score
 	echo "$1 failed ($2)."
 	send_mail "$1" "$2"
-	cd "$LOCAL_DIR" && cd ../..
-	docker stop "$1" &>/dev/null && echo "$1 stopped."
-	wait_removed "$1"
-	"$1"/docker-run.sh
-}
-
-wait_removed() {
-	# containers run with --rm: wait for removal so the name can be reused
-	local i=30
-	while docker inspect "$1" &>/dev/null && [ "$i" -gt 0 ]; do
-		sleep 1
-		((i = i - 1))
-	done
+	run_hook "$1" pre-start || return
+	# shellcheck disable=SC2046
+	compose up -d --force-recreate --no-deps "$1" $(dependents "$1") && echo "$1 recreated."
+	run_hook "$1" post-start
 }
 
 build_container_fails() {
@@ -87,23 +131,42 @@ check_loop() {
 	done
 }
 
+create_network() {
+	# Must exist before any service using it (declared external in compose.yaml)
+	docker network inspect "$NETWORK" &>/dev/null ||
+		(docker network create --subnet "$NETWORK_SUBNET" "$NETWORK" 1>/dev/null && echo "$NETWORK created.")
+}
+
 docker_start() {
-	cd "$LOCAL_DIR" && cd ../..
+	local ready=()
+	create_network
 	for cont in $CONTAINERS; do
-		"$cont"/docker-run.sh
+		if run_hook "$cont" pre-start; then
+			ready+=("$cont")
+		else
+			echo "$cont pre-start failed, skipped."
+		fi
+	done
+	[ ${#ready[@]} -eq 0 ] && return
+	# depends_on orders the start (e.g. gluetun healthy before its dependents)
+	compose up -d "${ready[@]}"
+	for cont in "${ready[@]}"; do
+		run_hook "$cont" post-start
 	done
 }
 
 docker_stop() {
-	for cont in $CONTAINERS; do
-		docker stop "$cont" 1>/dev/null && echo "$cont stopped."
-	done
+	compose down
 }
 
-start() {
+update() {
+	# Pull registry images, rebuild local ones on fresh bases, recreate what changed
+	# shellcheck disable=SC2086
+	compose pull --ignore-buildable $CONTAINERS
+	# shellcheck disable=SC2086
+	compose build --pull $CONTAINERS
 	docker_start
-	docker update --cpus="0.9" $CONTAINERS 1>/dev/null
-	check_loop
+	docker image prune -f
 }
 
 boot_check() {
@@ -112,37 +175,64 @@ boot_check() {
 		echo "msmtp not found, exiting."
 		exit 1
 	fi
-	if [[ "$1" == "stop" ]]; then
+	check_compose
+	case $1 in
+	stop)
 		[ "$#" -gt 2 ] && echo "$USAGE" && exit 1
 		[ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null && echo "$(basename "$0") is already running, stopping it." && kill -15 "$(cat "$LOCKFILE")" 1>/dev/null
 		exit 0
-	else
+		;;
+	update)
+		# Runs alongside the monitoring instance, no lock
 		[ "$#" -ne 2 ] && echo "$USAGE" && exit 1
-		[ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null && echo "$(basename "$0") is already running, restarting it." && kill -15 "$(cat "$LOCKFILE")" 1>/dev/null
-		i=10
-		while [ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null; do
-			if [ "$i" -gt "0" ]; then
-				sleep 10
-				((i = i - 1))
-			else
-				echo "Can't kill $1, exiting." && exit 1
-			fi
-		done
-	fi
+		return
+		;;
+	start | restart)
+		[ "$#" -ne 2 ] && echo "$USAGE" && exit 1
+		;;
+	*)
+		echo "$USAGE" && exit 1
+		;;
+	esac
+	[ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null && echo "$(basename "$0") is already running, restarting it." && kill -15 "$(cat "$LOCKFILE")" 1>/dev/null
+	i=10
+	while [ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null; do
+		if [ "$i" -gt "0" ]; then
+			sleep 10
+			((i = i - 1))
+		else
+			echo "Can't kill $1, exiting." && exit 1
+		fi
+	done
 	echo $$ >"$LOCKFILE"
+	trap safe_exit SIGTERM
+}
+
+load_local_conf() {
+	# $1 git-ignored conf with the secrets, overrides the versioned template
+	[ -f "$1" ] || return 0
+	if [ "$(stat -c '%u' "$1")" -ne 0 ] || [ "$(($(stat -c '%#a' "$1") & 077))" -ne 0 ]; then
+		echo "Error: $1 must be owned by root and not readable by others (chown root: && chmod 600), exiting."
+		exit 1
+	fi
+	# shellcheck disable=SC1090
+	source "$1"
 }
 
 main() {
 	cd "$LOCAL_DIR" || exit 1
+	# shellcheck disable=SC1090
 	source "$2"
+	load_local_conf "$2.local"
 	build_container_fails
 	case $1 in
-	start) start ;;
-	restart) start ;;
-	*) echo "$USAGE" ;;
+	start | restart)
+		docker_start
+		check_loop
+		;;
+	update) update ;;
 	esac
 }
 
-trap safe_exit SIGTERM
 boot_check "$@"
 main "$@"

@@ -1,3 +1,6 @@
+# Template, versioned: keep secrets out of it.
+# Real values go in tun-conf.local (same format, git-ignored, chmod 600),
+# sourced after this file by docker-manager and overriding it.
 export FAIL_MAIL="change@me.com"
 export CONTAINERS="gluetun filebrowser transmission ydl syncthing jdownloader2 firefox"
 export VPN_COUNTRY=""
@@ -6,6 +9,8 @@ export WIREGUARD_PRIVATE_KEY=""
 export WIREGUARD_ADDRESSE=""
 export YDL_MUSIC_PATH=""
 export FILEBROWSER_PATH=""
+# No-auth filebrowser exposure (ip:port). "80" alone = whole LAN without auth.
+export FILEBROWSER_PORT="127.0.0.1:80"
 export SYNCTHING_PATH=""
 export TRANSMISSION_DL_PATH=""
 export JDOWNLOADER_DL_PATH=""

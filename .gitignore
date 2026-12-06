@@ -5,3 +5,5 @@ tmp.*
 ### mpd
 **/mpd/*
 !**/mpd/mpd.conf
+### docker_conf secrets
+docker_conf/tools/manager/*.local
