@@ -54,7 +54,6 @@ services:
     image: mailserver/docker-mailserver
     container_name: mail_server
     hostname: ${MAIL_DOMAIN:-mail.${DOMAIN:-localhost}}
-    cap_add: [NET_ADMIN]
     ports:
       - "25:25"
       - "465:465"
@@ -68,7 +67,9 @@ services:
       - /docker-data/dms/config:/tmp/docker-mailserver
       - /docker-data/letsencrypt:/etc/letsencrypt
     environment:
-      ENABLE_FAIL2BAN: 1
+      # Bans handled by CrowdSec on the host (tools/install-crowdsec), so no
+      # internal fail2ban and no NET_ADMIN capability
+      ENABLE_FAIL2BAN: 0
       SSL_TYPE: letsencrypt
       PERMIT_DOCKER: none
       ONE_DIR: 1

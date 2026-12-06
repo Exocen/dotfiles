@@ -34,7 +34,7 @@ function create() {
 
 	cp -fr "$LOCAL/../../install.sh" "$tmpD"/install.sh
 	cp "$LOCAL/dockerfile" "$tmpD"
-	printf "#!/bin/sh\n/root/install.sh -n -l /dev/stdout" "$img_name" >"$tmpD"/test-engine.sh
+	printf '#!/bin/sh\n/root/install.sh -n -l /dev/stdout\n' >"$tmpD"/test-engine.sh
 	cd "$tmpD" || exit 1
 	if docker images | grep "$img_name"_img &>/dev/null; then
 		echo "$img_name"_img already created, removing

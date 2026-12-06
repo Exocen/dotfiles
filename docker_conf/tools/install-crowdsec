@@ -40,7 +40,7 @@ rm -f /etc/crowdsec/acquis.d/docker.yaml
 cat <<'EOF' > /etc/crowdsec/acquis.d/dms.yaml
 source: journalctl
 journalctl_filter:
-  - "CONTAINER_NAME=mailserver"
+  - "CONTAINER_NAME=mail_server"
 labels:
   type: syslog
 EOF
@@ -120,7 +120,21 @@ if [[ -f /etc/crowdsec/hub/scenarios/crowdsecurity/http-probing.yaml ]]; then
     sed -i 's/^capacity: .*/capacity: 5/' /etc/crowdsec/scenarios/http-probing.yaml
 fi
 
-echo "=== 7. Restarting Services & Verifying ==="
+echo "=== 7. Bouncer: Filtering Docker Published Ports (forward hook) ==="
+# Traffic to ports published by Docker (mail_server, gitea ssh...) is DNATed and goes
+# through the forward hook, never input: without it, banned IPs still reach the containers.
+BOUNCER_CONF=/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+if [[ -f "$BOUNCER_CONF" ]]; then
+    # Drop any existing nftables_hooks list, then set input + forward
+    awk '/^nftables_hooks:/ { skip = 1; next } skip && /^[[:space:]]*-/ { next } { skip = 0; print }' \
+        "$BOUNCER_CONF" >"$BOUNCER_CONF.tmp"
+    printf 'nftables_hooks:\n  - input\n  - forward\n' >>"$BOUNCER_CONF.tmp"
+    cat "$BOUNCER_CONF.tmp" >"$BOUNCER_CONF" && rm -f "$BOUNCER_CONF.tmp"
+else
+    echo "$BOUNCER_CONF not found, forward hook not set."
+fi
+
+echo "=== 8. Restarting Services & Verifying ==="
 systemctl enable --now crowdsec
 systemctl enable --now crowdsec-firewall-bouncer
 systemctl restart crowdsec
@@ -130,4 +144,6 @@ echo "=== Verification Summary ==="
 grep "capacity:" /etc/crowdsec/scenarios/ssh-bf.yaml /etc/crowdsec/scenarios/http-probing.yaml || true
 cscli bouncers list
 cscli metrics
+echo "Bouncer chains (expect input and forward hooks):"
+nft list ruleset | grep -E "chain crowdsec|hook (input|forward)" || true
 

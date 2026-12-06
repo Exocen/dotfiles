@@ -1,8 +1,8 @@
 [Unit]
 Description=Docker manager
 Wants=docker.service
-Before=fail2ban.service
-After=network.target
+# Bans active before the containers publish their ports (no-op without CrowdSec)
+After=network.target crowdsec-firewall-bouncer.service
 OnFailure=notify-email@%n.service
 
 [Service]
