@@ -208,6 +208,26 @@ services:
     networks:
       - user_network
 
+  # Multiplayer game, behind nginx_certbot (game.DOMAIN). The image is built
+  # and pushed by the repo's CI to Gitea's registry; `update` pulls it.
+  # Private package: `docker login git.DOMAIN` once, as root (see vps-conf).
+  ma_game:
+    <<: *common
+    image: git.${DOMAIN:-localhost}/${MA_GAME_IMAGE_OWNER:-user}/ma_game:latest
+    container_name: ma_game
+    # Healthcheck built into the image (GET /terrain)
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      # Only pages served from game.DOMAIN may open the game's WebSocket
+      MA_GAMES_ALLOWED_ORIGINS: https://game.${DOMAIN:-localhost}
+      MA_GAMES_MAX_CLIENTS: ${MA_GAME_MAX_CLIENTS:-64}
+    ports:
+      - "127.0.0.1:8082:3000" # nginx_certbot game.DOMAIN
+    networks:
+      - user_network
+
   # ---------------------------------------------------------------- VPN (tun)
 
   gluetun:

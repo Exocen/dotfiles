@@ -263,6 +263,16 @@
       font: inherit
     }
 
+    /* ===== Game ===== */
+    .game-frame {
+      display: block;
+      width: 100%;
+      height: 46rem;
+      border: 1px solid var(--line);
+      border-radius: .75rem;
+      background: #1b1b1b
+    }
+
     footer {
       border-top: 1px solid var(--line);
       padding: 1.5rem 0 2rem;
@@ -281,6 +291,7 @@
         <ul>
           <li><a href="#home" data-link="home">Home</a></li>
           <li><a href="#status" data-link="status">Status</a></li>
+          <li data-needs="game" hidden><a href="#game" data-link="game">Game</a></li>
           <li><a href="#resume" data-link="resume">Resume</a></li>
           <!--<li><a href="#about" data-link="about">About</a></li> -->
           <li><a href="#contact" data-link="contact">Contact</a></li>
@@ -325,6 +336,22 @@
             <p>Bitwarden client.</p>
           </div>
         </a>
+        <a href="#game" data-needs="game" hidden style="text-decoration: none; color: inherit;">
+          <div class="block">
+            <h3>Game</h3>
+            <p>Multiplayer live simulation.</p>
+          </div>
+        </a>
+    </section>
+
+    <!-- ===== Game (served by ma_game on game.DOMAIN) ===== -->
+    <!-- Hidden until /game-up answers (see the script): no link, no section if ma_game is down -->
+    <section class="view" id="game" data-needs="game" hidden>
+      <a class="back" href="#home">Back to home</a>
+      <h1>Game</h1>
+      <p class="intro">Click in the game to play, or <a href="https://game.[DOMAIN]/" target="_blank" rel="noopener">open it full page</a>.</p>
+      <!-- Loaded only when the section is shown, so the WebSocket isn't opened on every visit -->
+      <iframe class="game-frame" data-src="https://game.[DOMAIN]/" title="Game"></iframe>
     </section>
 
     <!-- ===== Status ===== -->
@@ -423,8 +450,12 @@
       function show() {
         var id = (location.hash || '#home').slice(1);
         var target = document.getElementById(id);
-        if (!target || !target.classList.contains('view')) { id = 'home'; }
+        if (!target || !target.classList.contains('view') || target.hidden) { id = 'home'; }
         views.forEach(function (v) { v.classList.toggle('active', v.id === id); });
+        // The game connects as soon as it loads: load it on display, unload it on leave
+        var game = document.querySelector('#game .game-frame');
+        var want = id === 'game' ? game.dataset.src : 'about:blank';
+        if (game.getAttribute('src') !== want) { game.setAttribute('src', want); }
         links.forEach(function (a) {
           if (a.dataset.link === id) { a.setAttribute('aria-current', 'page'); }
           else { a.removeAttribute('aria-current'); }
@@ -435,6 +466,13 @@
       }
       window.addEventListener('hashchange', show);
       show();
+
+      /* Game: links and section shown only if the ma_game container answers */
+      fetch('/game-up', { method: 'HEAD', cache: 'no-store' }).then(function (r) {
+        if (!r.ok) { return; }
+        document.querySelectorAll('[data-needs="game"]').forEach(function (el) { el.hidden = false; });
+        if (location.hash === '#game') { show(); }
+      }).catch(function () { });
     })();
 
     (async function start() {

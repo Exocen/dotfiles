@@ -2,10 +2,13 @@
 # Real values go in vps-conf.local (same format, git-ignored, chmod 600),
 # sourced after this file by docker-manager and overriding it.
 export FAIL_MAIL="change@me.com"
-export CONTAINERS="nginx_certbot mail_server vaultwarden gitea gitea_runner snappymail owncast"
+export CONTAINERS="nginx_certbot mail_server vaultwarden gitea snappymail owncast ma_game"
 export DOMAIN="domain.com"
 export MAIL_DOMAIN="mail.domain.com"
 export VW_ADMIN_PASS_ENABLED=0
 export POSTMASTER_ADDRESS="admin.mail"
 export GITEA_RUNNER_TOKEN=""
 #export NGINX_FILEBROWSER_PATH=""
+# ma_game: Gitea user/org owning the image git.DOMAIN/<owner>/ma_game
+# (lowercase); DNS record game.DOMAIN required
+export MA_GAME_IMAGE_OWNER="user"
