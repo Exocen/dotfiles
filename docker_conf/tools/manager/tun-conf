@@ -9,11 +9,12 @@ export WIREGUARD_PRIVATE_KEY=""
 export WIREGUARD_ADDRESSE=""
 export YDL_MUSIC_PATH=""
 export FILEBROWSER_PATH=""
-# No-auth filebrowser exposure (ip:port). "80" alone = whole LAN without auth.
-export FILEBROWSER_PORT="127.0.0.1:80"
+# No-auth filebrowser exposure (ip:port). "lan:80" = this host's LAN IP (resolved
+# by docker-manager at each start), "80" alone = all interfaces, without auth.
+export FILEBROWSER_PORT="lan:80"
 # Web UIs through the VPN (jdownloader2, firefox, syncthing, transmission), no auth:
-# 127.0.0.1 = this host only, 0.0.0.0 = whole LAN
-export VPN_UI_BIND="127.0.0.1"
+# 127.0.0.1 = this host only, lan = this host's LAN IP, 0.0.0.0 = all interfaces
+export VPN_UI_BIND="lan"
 export SYNCTHING_PATH=""
 export TRANSMISSION_DL_PATH=""
 export JDOWNLOADER_DL_PATH=""
