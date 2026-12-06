@@ -262,11 +262,16 @@ class Ydl:
                 ["yt-dlp", "--flat-playlist", "-J", "--", playlist_id], capture_output=True, text=True
             )
             try:
-                entries = json.loads(listing.stdout).get("entries") or []
+                info = json.loads(listing.stdout)
             except json.JSONDecodeError:
-                log.warning(f"{playlist_id}: migration postponed, can't list it: {listing.stderr.strip()}")
+                info = None
+            # yt-dlp prints "null" (valid JSON) when the listing fails
+            if listing.returncode != 0 or not isinstance(info, dict):
+                error = listing.stderr.strip().splitlines()[-1:] or ["no output"]
+                log.warning(f"{playlist_id}: migration postponed, can't list it: {error[0]}")
                 remaining[playlist_id] = titles
                 continue
+            entries = info.get("entries") or []
             done = set(titles)
             lines = [
                 f"{(entry.get('ie_key') or 'youtube').lower()} {entry['id']}\n"

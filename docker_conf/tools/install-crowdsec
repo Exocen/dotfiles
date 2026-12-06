@@ -134,7 +134,18 @@ else
     echo "$BOUNCER_CONF not found, forward hook not set."
 fi
 
-echo "=== 8. Restarting Services & Verifying ==="
+echo "=== 8. Bouncer: Registering API Key ==="
+# The package registers the bouncer only once, at install time: if that registration is
+# missing from the database, the bouncer exits with "API error: access forbidden".
+# Registering a fresh key on every run keeps the config and the database in step.
+if [[ -f "$BOUNCER_CONF" ]]; then
+    cscli bouncers delete cs-firewall-bouncer >/dev/null 2>&1 || true
+    BOUNCER_KEY="$(cscli bouncers add cs-firewall-bouncer -o raw)"
+    sed -i "s|^api_key:.*|api_key: ${BOUNCER_KEY}|" "$BOUNCER_CONF"
+    unset BOUNCER_KEY
+fi
+
+echo "=== 9. Restarting Services & Verifying ==="
 systemctl enable --now crowdsec
 systemctl enable --now crowdsec-firewall-bouncer
 systemctl restart crowdsec
