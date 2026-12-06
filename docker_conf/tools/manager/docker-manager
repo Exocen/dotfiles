@@ -168,8 +168,11 @@ check_loop() {
 
 create_network() {
 	# Must exist before any service using it (declared external in compose.yaml)
-	docker network inspect "$NETWORK" &>/dev/null ||
-		(docker network create --subnet "$NETWORK_SUBNET" "$NETWORK" 1>/dev/null && echo "$NETWORK created.")
+	docker network inspect "$NETWORK" &>/dev/null && return
+	# Missing (e.g. removed by a prune): stopped containers still point to the old
+	# network ID and `compose up` would only restart them, so remove them to recreate
+	compose rm -f
+	docker network create --subnet "$NETWORK_SUBNET" "$NETWORK" 1>/dev/null && echo "$NETWORK created."
 }
 
 docker_start() {
