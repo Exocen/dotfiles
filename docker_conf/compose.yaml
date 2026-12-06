@@ -28,6 +28,14 @@ networks:
   user_network:
     external: true
 
+configs:
+  # act_runner config: capacity = jobs run in parallel by the single gitea_runner
+  # (one container, so docker-manager keeps monitoring it by name)
+  gitea_runner_config:
+    content: |
+      runner:
+        capacity: ${GITEA_RUNNER_CAPACITY:-1}
+
 services:
   # ---------------------------------------------------------------- VPS
 
@@ -148,6 +156,10 @@ services:
       GITEA_INSTANCE_URL: https://git.${DOMAIN:-localhost}
       GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_RUNNER_TOKEN:-}
       GITEA_RUNNER_NAME: runner1
+      CONFIG_FILE: /config.yaml
+    configs:
+      - source: gitea_runner_config
+        target: /config.yaml
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
 
