@@ -110,7 +110,8 @@ services:
 
   gitea:
     <<: *common
-    image: gitea/gitea
+    # Major version pinned: a new one can need migration steps (check its changelog)
+    image: gitea/gitea:28
     container_name: gitea
     environment:
       USER_UID: 1000
@@ -216,7 +217,8 @@ services:
     # Healthcheck built into the image
     cap_add: [NET_ADMIN]
     ports:
-      # Web UIs without auth: localhost only by default (VPN_UI_BIND)
+      # Web UIs: localhost only by default (VPN_UI_BIND). Syncthing and transmission have a
+      # login (see their pre-start.sh), jdownloader2 and firefox none
       - "${VPN_UI_BIND:-127.0.0.1}:5800:5800" # jdownloader2
       - "${VPN_UI_BIND:-127.0.0.1}:6800:6800" # firefox
       - "${VPN_UI_BIND:-127.0.0.1}:8384:8384" # syncthing
@@ -243,13 +245,18 @@ services:
     environment:
       PUID: 1000
       PGID: 1000
+    env_file:
+      # USER/PASS (web UI login), written by transmission/pre-start.sh
+      - path: /docker-data/secrets/transmission.env
+        required: false
     volumes:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/transmission/config/:/config
       - ${TRANSMISSION_DL_PATH:-/docker-data/transmission/dl/}:/downloads
     healthcheck:
-      test: ["CMD-SHELL", "curl --silent --fail 1.1.1.1 1>/dev/null && curl --silent --fail localhost:9091 1>/dev/null || exit 1"]
+      # Any HTTP answer from the UI (401 with auth) + VPN still up
+      test: ["CMD-SHELL", "curl --silent --fail 1.1.1.1 1>/dev/null && curl --silent --output /dev/null localhost:9091 || exit 1"]
       start_period: 5m
 
   jdownloader2:

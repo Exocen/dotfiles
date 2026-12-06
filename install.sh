@@ -238,10 +238,16 @@ dev_env_install() {
 	is_working "$TARGET_USER added to video group"
 	# Systemd user units
 	mkdir -p ~/.config/systemd/user/
-	cp -fr "$LOCAL"/user_conf/systemd_user_services/* ~/.config/systemd/user/ &&
+	cp -fr "$LOCAL"/user_conf/systemd_user_services/* ~/.config/systemd/user/
+	is_working "User units installed"
+	# Enabling needs the user's systemd instance (missing in a container or over su)
+	if systemctl --user show-environment 1>/dev/null 2>&1; then
 		systemctl --user daemon-reload 1>>"$logFile" 2>&1 &&
-		systemctl --user --now enable user-multi.service 1>>"$logFile" 2>&1
-	is_working "User units installed and enabled"
+			systemctl --user --now enable user-multi.service 1>>"$logFile" 2>&1
+		is_working "User units enabled"
+	else
+		warning "No user systemd instance: run 'systemctl --user enable --now user-multi.service' at next login"
+	fi
 	# Dark theme for gtk apps (needs a desktop session)
 	if command -v gsettings 1>/dev/null 2>&1 && [ -n "$DBUS_SESSION_BUS_ADDRESS" ]; then
 		gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' &&

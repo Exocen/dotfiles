@@ -4,9 +4,13 @@ on:
   push:
   pull_request:
 
+# Private clone: the token goes in a one-off HTTP header, never in .git/config
+# (an URL with the token would stay in the workspace).
+# Manual clone rather than actions/checkout: no node in the ubuntu container.
+
 jobs:
   lint:
-    name: Lint docker_conf (shellcheck + compose)
+    name: Lint (shellcheck + compose)
     runs-on: ubuntu-latest
     container:
       image: ubuntu:latest
@@ -20,15 +24,15 @@ jobs:
         env:
           PRIVATE_TOKEN: ${{ secrets.GITEATOKEN }}
         run: |
-          GITEA_HOST=$(echo "${{ gitea.server_url }}" | sed -e 's|https://||' -e 's|http://||')
-          git clone https://oauth2:${PRIVATE_TOKEN}@${GITEA_HOST}/${{ gitea.repository }}.git .
+          AUTH=$(printf 'oauth2:%s' "$PRIVATE_TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $AUTH" clone "${{ gitea.server_url }}/${{ gitea.repository }}.git" .
           git checkout ${{ gitea.sha }}
 
       - name: Étape 2 - Shellcheck
-        # Every script of docker_conf, found by shebang. Severity "error" for now:
-        # raise to "warning" once the older scripts are cleaned up.
+        # Every versioned script of the repo, found by shebang. Severity "error" for now:
+        # raise to "warning" folder by folder once the older scripts are cleaned up.
         run: |
-          grep -rlE '^#!.*(ba)?sh' docker_conf | xargs shellcheck --severity=error
+          git ls-files -z | xargs -0 grep -lE '^#!.*\b(ba|da)?sh\b' | xargs shellcheck --severity=error
 
       - name: Étape 3 - Compose
         # Parses, merges and interpolates compose.yaml (no daemon needed)
@@ -36,7 +40,34 @@ jobs:
           docker compose -f docker_conf/compose.yaml config --quiet
 
   check:
-    name: Run docker tester for install.sh
+    # One job per distribution: separate result for each in Gitea Actions (listed in README.md)
+    name: install.sh on ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [alpine, archlinux, debian, fedora, opensuse/tumbleweed, almalinux, ubuntu]
+
+    steps:
+      - name: Étape Préparatoire - Installation des outils de test
+        run: |
+          apt-get update && apt-get install -y git docker.io docker-buildx
+
+      - name: Étape 1 - Private Git Clone
+        env:
+          PRIVATE_TOKEN: ${{ secrets.GITEATOKEN }}
+        run: |
+          AUTH=$(printf 'oauth2:%s' "$PRIVATE_TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $AUTH" clone "${{ gitea.server_url }}/${{ gitea.repository }}.git" .
+          git checkout ${{ gitea.sha }}
+
+      - name: Étape 2 - Run tester
+        run: docker_conf/install_test/docker-run.sh "${{ matrix.distro }}"
+
+  check-dev:
+    name: install.sh Arch dev env
     runs-on: ubuntu-latest
     container:
       image: ubuntu:latest
@@ -50,9 +81,9 @@ jobs:
         env:
           PRIVATE_TOKEN: ${{ secrets.GITEATOKEN }}
         run: |
-          GITEA_HOST=$(echo "${{ gitea.server_url }}" | sed -e 's|https://||' -e 's|http://||')
-          git clone https://oauth2:${PRIVATE_TOKEN}@${GITEA_HOST}/${{ gitea.repository }}.git .
+          AUTH=$(printf 'oauth2:%s' "$PRIVATE_TOKEN" | base64 -w0)
+          git -c http.extraHeader="Authorization: Basic $AUTH" clone "${{ gitea.server_url }}/${{ gitea.repository }}.git" .
           git checkout ${{ gitea.sha }}
 
-      - name: Étape 2 - Run tester
-        run: docker_conf/install_test/docker-run.sh
+      - name: Étape 2 - Run tester (dev env)
+        run: docker_conf/install_test/docker-run.sh --dev

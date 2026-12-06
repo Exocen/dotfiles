@@ -1,74 +1,77 @@
 #!/bin/bash
+# Tests install.sh in one container per distribution, all in parallel.
+# USAGE: docker-run.sh [image...]   basic install (-n) on the given images (default: all)
+#        docker-run.sh --dev        Arch dev env (-y), as a sudoer user, with the whole repo
 
 if [ "$(id -u)" -ne 0 ]; then
 	echo "Must be run as root"
 	exit 1
 fi
 
-# default value if no arguments/img are passed
-imgs=("debian" "ubuntu" "fedora" "alpine" "archlinux" "opensuse/tumbleweed" "almalinux")
 LOCAL=$(dirname "$(readlink -f "$0")")
-declare -A logs
+REPO=$(readlink -f "$LOCAL/../..")
+imgs=("debian" "ubuntu" "fedora" "alpine" "archlinux" "opensuse/tumbleweed" "almalinux")
+DEV=false
+WORK=$(mktemp -d -p /var/tmp/)
+trap 'rm -rf "$WORK"' EXIT
 
-if [ "$#" == 0 ]; then
+if [ "$1" = "--dev" ]; then
+	DEV=true
+	imgs=("archlinux")
+	echo "Testing the dev env on ${imgs[*]}"
+elif [ "$#" -eq 0 ]; then
 	echo "No args given testing on ${imgs[*]}"
 else
 	imgs=("$@")
 	echo "Testing on ${imgs[*]}"
 fi
 
-function clean() {
-	img_name="$(echo "$1" | tr ":/" _)"
-	if ! docker wait cont_"$img_name" &>/dev/null; then
-		docker kill cont_"$img_name" &>/dev/null
-		docker rm cont_"$img_name" &>/dev/null
-	fi
-	docker image rm -f "$img_name"_img 1>/dev/null
-	echo "$img_name done"
+name_of() {
+	echo "$1" | tr ":/" _
 }
 
-function create() {
-	img="$1"
-	img_name="$(echo "$img" | tr ":/" _)"
-	tmpD="$(mktemp -d -p /var/tmp/)"
-
-	cp -fr "$LOCAL/../../install.sh" "$tmpD"/install.sh
-	cp "$LOCAL/dockerfile" "$tmpD"
-	printf '#!/bin/sh\n/root/install.sh -n -l /dev/stdout\n' >"$tmpD"/test-engine.sh
-	cd "$tmpD" || exit 1
-	if docker images | grep "$img_name"_img &>/dev/null; then
-		echo "$img_name"_img already created, removing
-		docker image rm "$img_name"_img &>/dev/null
+run_test() {
+	# $1 image: build, run, keep the output in $WORK/<name>.log, remove the image
+	local img="$1" name ctx
+	name=$(name_of "$img")
+	ctx="$WORK/$name"
+	mkdir -p "$ctx"
+	if $DEV; then
+		# Whole repo (user_conf, arch-package-list), without .git
+		git -C "$REPO" archive HEAD | tar -x -C "$ctx" ||
+			cp -r "$REPO"/. "$ctx"
+		cp "$LOCAL/dockerfile.dev" "$ctx/dockerfile"
+	else
+		cp "$REPO/install.sh" "$ctx/install.sh"
+		cp "$LOCAL/dockerfile" "$ctx/dockerfile"
+		printf '#!/bin/sh\n/root/install.sh -n -l /dev/stdout\n' >"$ctx/test-engine.sh"
 	fi
-	docker build --build-arg IMG="$img" --build-arg IMGN="$img_name" -t "$img_name"_img . 1>/dev/null
-
-	logs["$img_name"]="$(docker run --rm --name=cont_"$img_name" "$img_name"_img)" &&
-		echo "$img" started
-	rm -r "$tmpD"
+	if ! docker build -q --build-arg IMG="$img" -t "${name}_img" "$ctx" >"$WORK/$name.log" 2>&1; then
+		echo "$img: build failed"
+		return 1
+	fi
+	echo "$img started"
+	docker run --rm --name="cont_$name" "${name}_img" >"$WORK/$name.log" 2>&1
+	docker image rm -f "${name}_img" >/dev/null 2>&1
+	echo "$img done"
 }
 
-
-# 3 loops: Img building + run, img and cont cleaning (except logs), logs reading
-echo "* Building ${imgs[*]}"
-for img1 in "${imgs[@]}"; do
-	create "$img1"
+echo "* Running tests"
+for img in "${imgs[@]}"; do
+	run_test "$img" &
 done
 wait
 
-echo "* Running tests"
-for img2 in "${imgs[@]}"; do
-	clean "$img2" &
-done
-wait && sleep 2
-
 echo "* Results"
-for img3 in "${imgs[@]}"; do
-	img_name="$(echo "$img3" | tr ":/" _)"
-	if echo "${logs["$img_name"]}" | tail -n 1 | grep "\[success\] Installation successful" &>/dev/null; then
-		echo "$img_name successful"
+status=0
+for img in "${imgs[@]}"; do
+	name=$(name_of "$img")
+	if tail -n 1 "$WORK/$name.log" | grep -q "\[success\] Installation successful"; then
+		echo "$name successful"
 	else
-		echo "$img_name failed"
-		echo "${logs["$img_name"]}"
-		exit 1
+		echo "$name failed"
+		cat "$WORK/$name.log"
+		status=1
 	fi
 done
+exit $status

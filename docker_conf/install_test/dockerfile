@@ -1,11 +1,9 @@
+# Basic install test: install.sh -n as root (see docker-run.sh)
 ARG IMG
 FROM $IMG
-ARG IMGN
-
 
 WORKDIR /root/
-RUN mkdir -p /root/$IMGN
-COPY * /root/
+COPY install.sh test-engine.sh /root/
 RUN chmod +x install.sh test-engine.sh
 
 ENTRYPOINT ["/root/test-engine.sh"]

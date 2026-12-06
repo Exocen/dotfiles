@@ -1,0 +1,13 @@
+# Arch dev env test: install.sh -y as a sudoer user (makepkg refuses root)
+ARG IMG=archlinux
+FROM $IMG
+
+RUN pacman -Syu --noconfirm --needed sudo && \
+	useradd -m tester && \
+	echo 'tester ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/tester
+
+USER tester
+WORKDIR /home/tester
+COPY --chown=tester:tester . dotfiles/
+
+ENTRYPOINT ["dotfiles/install.sh", "-y", "-l", "/dev/stdout"]
