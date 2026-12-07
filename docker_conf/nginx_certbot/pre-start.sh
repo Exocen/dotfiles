@@ -6,12 +6,16 @@ if [ -z "$DOMAIN" ]; then
 	exit 1
 fi
 
-# Static pages with [DOMAIN] replaced, never overwriting existing files
+# Static pages with [DOMAIN] replaced: the repo's files replace the served ones at
+# each start, except atom.xml (rewritten by tools/feed-update.py, only created if
+# missing). Files added by hand (main_cv.pdf...) are left as is.
+STATIC=/docker-data/nginx/static
 tmpD=$(mktemp -d)
 cp -r static-html/* "$tmpD"/
 find "$tmpD" -type f -print0 | xargs -0 sed -i 's/\[DOMAIN\]/'"$DOMAIN"'/g'
-mkdir -p /docker-data/nginx/static
-cp -n -r "$tmpD"/* /docker-data/nginx/static
+[ -f "$STATIC/atom.xml" ] && rm -f "$tmpD/atom.xml"
+mkdir -p "$STATIC"
+cp -r "$tmpD"/* "$STATIC"
 rm -rf "$tmpD"
 
 touch /docker-data/nginx/htpasswd
