@@ -2,6 +2,7 @@
 # Real values go in vps-conf.local (same format, git-ignored, chmod 600),
 # sourced after this file by docker-manager and overriding it.
 export FAIL_MAIL="change@me.com"
+# ma_game: optional, skipped until its image is pulled from gitea's registry (ma_game/pre-start.sh)
 export CONTAINERS="nginx_certbot mail_server vaultwarden gitea snappymail owncast ma_game"
 export DOMAIN="domain.com"
 export MAIL_DOMAIN="mail.domain.com"

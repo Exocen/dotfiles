@@ -66,7 +66,8 @@ send_mail() {
 }
 
 run_hook() {
-	# $1 service / $2 hook (pre-start|post-start), a failing pre-start skips the service
+	# $1 service / $2 hook (pre-start|post-start), a failing pre-start skips the service:
+	# exit 2 = optional service not startable yet (no longer monitored), else a failure
 	local hook="$DOCKER_CONF_DIR/$1/$2.sh"
 	[ -x "$hook" ] || return 0
 	(cd "$DOCKER_CONF_DIR/$1" && "$hook")
@@ -158,7 +159,7 @@ check_loop() {
 			fi
 		done
 		if [ "$now" -ge "$next_sweep" ]; then
-			for cont in $CONTAINERS; do
+			for cont in "${!CONTAINERS_FAIL[@]}"; do
 				check_container "$cont"
 			done
 			next_sweep=$((now + SWEEP_INTERVAL))
@@ -176,14 +177,19 @@ create_network() {
 }
 
 docker_start() {
-	local ready=()
+	local ready=() rc
 	create_network
 	for cont in $CONTAINERS; do
-		if run_hook "$cont" pre-start; then
-			ready+=("$cont")
-		else
-			echo "$cont pre-start failed, skipped."
-		fi
+		run_hook "$cont" pre-start
+		rc=$?
+		case $rc in
+		0) ready+=("$cont") ;;
+		2)
+			echo "$cont not startable yet (optional), skipped."
+			unset "CONTAINERS_FAIL[$cont]"
+			;;
+		*) echo "$cont pre-start failed ($rc), skipped." ;;
+		esac
 	done
 	[ ${#ready[@]} -eq 0 ] && return
 	# depends_on orders the start (e.g. gluetun healthy before its dependents)
@@ -200,7 +206,8 @@ docker_stop() {
 update() {
 	# Pull registry images, rebuild local ones on fresh bases, recreate what changed
 	# shellcheck disable=SC2086
-	compose pull --ignore-buildable $CONTAINERS
+	# (an unreachable registry, e.g. gitea's for ma_game, doesn't block the others)
+	compose pull --ignore-buildable --ignore-pull-failures $CONTAINERS
 	# shellcheck disable=SC2086
 	compose build --pull $CONTAINERS
 	docker_start
