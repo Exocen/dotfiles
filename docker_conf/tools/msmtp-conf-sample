@@ -5,7 +5,7 @@ defaults
 auth on
 tls on
 tls_starttls off
-port 464
+port 465
 logfile ~/.msmtp.log
 
 account main
