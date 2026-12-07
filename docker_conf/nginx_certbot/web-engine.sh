@@ -24,8 +24,10 @@ render /root/nginx-confs/fifo-nginx.conf /etc/nginx/nginx.conf
 SUBDOMAINS="git mail fb www vw stream game"
 
 cert_domains() {
-    # Names covered by the certificates holding DOMAIN, space-separated
-    /usr/bin/certbot certificates -d "$DOMAIN" 2>/dev/null | sed -n 's/^ *Domains: //p' | tr '\n' ' '
+    # Names covered by the certificate nginx serves (http3-spec.conf), space-separated
+    local cert="/etc/letsencrypt/live/$DOMAIN/cert.pem"
+    [ -f "$cert" ] || return
+    openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -o 'DNS:[^,]*' | sed 's/^DNS://' | tr '\n' ' '
 }
 
 missing_domains() {
@@ -41,7 +43,11 @@ if [ -n "$missing" ]; then
     echo "Certificate missing: $(echo $missing), requesting it..."
     args=(-d "$DOMAIN")
     for sub in $SUBDOMAINS; do args+=(-d "$sub.$DOMAIN"); done
-    /usr/bin/certbot --nginx --keep-until-expiring --expand --register-unsafely-without-email --agree-tos -n -q "${args[@]}"
+    # certonly: nginx only answers the challenge (the bootstrap conf has no server block
+    # for the subdomains, so its installer would fail); the full conf rendered below
+    # uses the certificate. --cert-name keeps it in live/$DOMAIN, where nginx reads it.
+    /usr/bin/certbot certonly --nginx --cert-name "$DOMAIN" --keep-until-expiring --expand \
+        --register-unsafely-without-email --agree-tos -n -q "${args[@]}"
     if [ -z "$(cert_domains)" ]; then
         echo "certbot failed exiting..."
         exit 1
