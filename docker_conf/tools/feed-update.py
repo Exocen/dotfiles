@@ -1,97 +1,142 @@
 #!/usr/bin/python3
+# Atom feed of hosts status and notifications (displayed by nginx_certbot/static-html/index.html).
+# notif/update/remove only drop a file in a directory, read by the loop: the loop is the only
+# one to write atom.xml.
 import logging
 import os
-import shutil
+import re
 import socket
 import sys
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
-from tempfile import TemporaryDirectory
+from datetime import datetime, timedelta, timezone
 
 LOG = logging.getLogger("Feed-Update")
 logging.basicConfig(level=logging.INFO)
 
-TMP_DIR = "/run/feed/"
 ATOM_PATH = "/docker-data/nginx/static/atom.xml"
 FEED_UPDATE_LOCATION = "/var/tmp/feed/updates/"
+FEED_REMOVE_LOCATION = "/var/tmp/feed/removals/"
 NOTIFICATION_UPDATE_LOCATION = "/var/tmp/feed/notifications/"
 
+# MAX_ONLINE_AGE in index.html depends on these two
 LOOP_INTERVAL = 900
 OFFLINE_DELAY = timedelta(hours=1)
 MAX_NOTIFICATIONS = 50
 MAX_NOTIFICATION_AGE = timedelta(days=30)
 
-USAGE = "Usage: feed-update [ loop | notif | update ] \n loop -> run check loop \n notif -> add a notification (title+text) \n update -> update/add given host"
-SAMPLE_ATOM = """<?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <title>[HOST] feed</title>
-  <link href="https://status.[HOST]/atom.xml" rel="self" />
-  <updated>[TIME]</updated>
-  <author>
-    <name>[HOST]</name>
-  </author>
-  <id>[ID]</id>
-</feed>"""
-UPDATE_ENTRY = """<entry>
-    <title>[HOST2]</title>
-    <category term="update"/>
-    <link href="https://status.[HOST]/#[HOST2_LINK]"/>
-    <id>[ID]</id>
-    <updated>""</updated>
-    <summary>online</summary>
-  </entry>"""
-NOTIFICATION_ENTRY = """<entry >
-    <title>[TITLE]</title>
-    <category term="notif"/>
-    <link href="https://status.[HOST]/#[TITLE_LINK]"/>
-    <id>[ID]</id>
-    <updated>[UPDATED]</updated>
-    <summary>[MESSAGE]</summary>
-  </entry>"""
+USAGE = """Usage: feed-update [ loop | notif | update | remove ]
+ loop                 -> run check loop
+ notif TITLE MESSAGE  -> add a notification
+ update HOST          -> update/add given host
+ remove HOST          -> remove given host (comes back if it is updated again)"""
+COMMAND_ARGS = {"loop": 0, "notif": 2, "update": 1, "remove": 1}
 
 XMLD = "http://www.w3.org/2005/Atom"
 NS = {"": XMLD}
+ET.register_namespace("", XMLD)
+
+# Characters forbidden in XML 1.0, even escaped: a single one makes the whole feed unreadable
+XML_FORBIDDEN = re.compile(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
 
 
 class Main:
     @staticmethod
     def genId():
-        return "urn:uuid:" + str(uuid.uuid1())
+        return "urn:uuid:" + str(uuid.uuid4())
 
     @staticmethod
-    def genTime():
-        return datetime.now().astimezone().replace(microsecond=0).isoformat()
+    def genTime(timestamp=None):
+        # Given timestamp (default: now) in the feed format
+        if timestamp is None:
+            timestamp = time.time()
+        return datetime.fromtimestamp(int(timestamp)).astimezone().isoformat()
+
+    @staticmethod
+    def cleanText(text):
+        # Single line, without the characters forbidden in XML
+        return " ".join(XML_FORBIDDEN.sub("", text).split())
 
     @staticmethod
     def findOrCreate(element, subelement_str):
-        subelement = element.find("{*}" + subelement_str, NS)
+        subelement = element.find(subelement_str, NS)
         if subelement is None:
-            subelement = ET.Element(subelement_str)
-            element.append(subelement)
+            subelement = ET.SubElement(element, f"{{{XMLD}}}{subelement_str}")
         return subelement
 
     @staticmethod
-    def init_dirs():
-        os.makedirs(FEED_UPDATE_LOCATION, exist_ok=True)
-        os.makedirs(NOTIFICATION_UPDATE_LOCATION, exist_ok=True)
-        os.makedirs(TMP_DIR, exist_ok=True)
+    def getUpdated(entry):
+        # Date of an entry, an unreadable one is considered as very old
+        text = entry.findtext("updated", "", NS)
+        try:
+            return datetime.fromisoformat(text).astimezone()
+        except (ValueError, OverflowError) as exception:
+            LOG.error(f"Error parsing updated time: {exception}")
+            return datetime.min.replace(tzinfo=timezone.utc)
+
+    @staticmethod
+    def isOlderThan(entry, age):
+        return datetime.now(timezone.utc) - Main.getUpdated(entry) > age
 
     @staticmethod
     def checkPath():
+        # atom.xml is created at the first start of nginx_certbot (pre-start.sh)
+        for i in range(1, 6):
+            if os.path.isfile(ATOM_PATH):
+                return
+            LOG.info(f"{ATOM_PATH} not detected, waiting ({i})")
+            time.sleep(300)
         if not os.path.isfile(ATOM_PATH):
-            i = 1
-            while not os.path.isfile(ATOM_PATH):
-                if i > 5:
-                    raise Exception(f"{ATOM_PATH} not detected, exiting")
-                LOG.info(f"{ATOM_PATH} not detected, waiting ({i})")
-                time.sleep(300)
-                i = i + 1
-            LOG.info(f"{ATOM_PATH} detected, starting")
+            sys.exit(f"{ATOM_PATH} not detected, exiting")
+
+    @staticmethod
+    def takeFiles(directory):
+        # Read and remove waiting files, return a list of (name, mtime, content), oldest first
+        files = []
+        try:
+            names = os.listdir(directory)
+        except FileNotFoundError:
+            # Empty for a long time: removed by systemd-tmpfiles, created again by the commands
+            return files
+        for name in names:
+            # Hidden: still being written (see dropFile)
+            if name.startswith("."):
+                continue
+            path = os.path.join(directory, name)
+            try:
+                mtime = os.path.getmtime(path)
+                with open(path, encoding="utf-8", errors="replace") as file:
+                    content = file.read()
+                os.remove(path)
+            except OSError as exception:
+                # Only this file is skipped, the next ones are still read
+                LOG.error(f"Error trying to read {path}: {exception}")
+                continue
+            files.append((name, mtime, content))
+        return sorted(files, key=lambda file: file[1])
+
+    @staticmethod
+    def dropFile(directory, name, content=""):
+        # Written under a hidden name then renamed: the loop never reads a partial file
+        tmp_path = os.path.join(directory, f".{uuid.uuid4()}")
+        with open(tmp_path, "w", encoding="utf-8") as file:
+            file.write(content)
+        os.replace(tmp_path, os.path.join(directory, name))
+
+    @staticmethod
+    def checkHost(host):
+        # The host is used as a file name
+        if not host or "/" in host or host.startswith("."):
+            sys.exit(f"Invalid host: {host!r}")
 
     def __init__(self):
-        Main.init_dirs()
+        for directory in (
+            FEED_UPDATE_LOCATION,
+            FEED_REMOVE_LOCATION,
+            NOTIFICATION_UPDATE_LOCATION,
+        ):
+            os.makedirs(directory, exist_ok=True)
         self.feed_tree = None
         self.tree = None
         self.tree_updated = False
@@ -100,275 +145,200 @@ class Main:
     def importTree(self):
         # Import existing ATOM_PATH, or create a new one
         try:
-            ET.register_namespace("", XMLD)
-            LOG.debug(f"Retrieving {ATOM_PATH}")
             self.tree = ET.parse(ATOM_PATH)
-            if self.tree is None:
-                raise Exception("Feed empty")
             self.feed_tree = self.tree.getroot()
-        except Exception as exception:
-            LOG.debug(f"{exception}")
-            LOG.warning(f"{ATOM_PATH} retrieving failed, creating new feed")
-            self.tree = ET.ElementTree(
-                ET.fromstring(
-                    SAMPLE_ATOM.replace("[HOST]", self.host)
-                    .replace("[ID]", Main.genId())
-                    .replace("[TIME]", Main.genTime())
-                )
-            )
-            self.feed_tree = self.tree.getroot()
+        except ET.ParseError as exception:
+            # Normal at the first start: the initial atom.xml is empty
+            LOG.warning(f"{ATOM_PATH} unreadable ({exception}), creating new feed")
+            self.feed_tree = ET.Element(f"{{{XMLD}}}feed")
+            self.tree = ET.ElementTree(self.feed_tree)
+            Main.findOrCreate(self.feed_tree, "title").text = f"{self.host} feed"
+            Main.findOrCreate(self.feed_tree, "link").set("rel", "self")
+            Main.findOrCreate(self.feed_tree, "updated").text = Main.genTime()
+            author = Main.findOrCreate(self.feed_tree, "author")
+            Main.findOrCreate(author, "name").text = self.host
+            Main.findOrCreate(self.feed_tree, "id").text = Main.genId()
             self.tree_updated = True
+        link = Main.findOrCreate(self.feed_tree, "link")
+        link.set("href", f"https://{self.host}/atom.xml")
 
-    def getUpdateList(self):
-        # Return list of host to update
-        LOG.debug(f"Getting files from {FEED_UPDATE_LOCATION}")
-        update_list = []
-        try:
-            file_list = os.listdir(FEED_UPDATE_LOCATION)
-            for file in file_list:
-                file_path = os.path.join(FEED_UPDATE_LOCATION, file)
-                update_list.append((file, os.path.getmtime(file_path)))
-                os.remove(file_path)
-        except Exception as read_exception:
-            LOG.error(f"Error trying to read {FEED_UPDATE_LOCATION}: {read_exception}")
-        return update_list
-
-    def getNotificationList(self):
-        # Return list of tuple notifications to add to the feed key=>title and value=>summary
-        LOG.debug(f"Getting files from {NOTIFICATION_UPDATE_LOCATION}")
-        update_list = []
-        try:
-            file_list = os.listdir(NOTIFICATION_UPDATE_LOCATION)
-            for file in file_list:
-                file_path = os.path.join(NOTIFICATION_UPDATE_LOCATION, file)
-                with open(file_path, "r") as file_buf:
-                    file_lines = file_buf.readlines()
-                    if len(file_lines) != 2:
-                        raise Exception(
-                            f"{file_path} contains {len(file_lines)} line(s) (should be 2) "
-                        )
-                    tup = (
-                        file_lines[0].replace("\n", ""),
-                        file_lines[1].replace("\n", ""),
-                        datetime.fromtimestamp(os.path.getmtime(file_path))
-                        .astimezone()
-                        .replace(microsecond=0)
-                        .isoformat(),
-                    )
-                    update_list.append(tup)
-                os.remove(file_path)
-        except Exception as read_exception:
-            LOG.error(
-                f"Error trying to read {NOTIFICATION_UPDATE_LOCATION}: {read_exception}"
-            )
-        return update_list
-
-    def updateStatus(self, status):
-        # Update a status entry
-        host = str(status[0])
-        updated = (
-            datetime.fromtimestamp(status[1])
-            .astimezone()
-            .replace(microsecond=0)
-            .isoformat()
-        )
-        titles = self.feed_tree.findall('./{*}entry/{*}title[.="' + host + '"]', NS)
-        if not titles:
-            ET.register_namespace("", XMLD)
-            entry = ET.fromstring(
-                UPDATE_ENTRY.replace("[HOST]", self.host.strip())
-                .replace("[HOST2]", host)
-                .replace("[HOST2_LINK]", host.strip().replace(" ", "_"))
-                .replace("[ID]", Main.genId())
-            )
-            self.feed_tree.append(entry)
-
-            titles = entry.findall('./{*}title[.="' + host + '"]', NS)
-
-        for title in titles:
-            parent_map = {c: p for p in self.feed_tree.iter() for c in p}
-            if titles[0] == title:
-                entry = parent_map[title]
-                summary = Main.findOrCreate(entry, "summary")
-                if summary.text == "online":
-                    Main.findOrCreate(entry, "updated").text = updated
-                    Main.findOrCreate(self.feed_tree, "updated").text = Main.genTime()
-                else:
-                    summary.text = "online"
-                    Main.findOrCreate(entry, "updated").text = updated
-                    Main.findOrCreate(self.feed_tree, "updated").text = Main.genTime()
-                    Main.findOrCreate(entry, "id").text = Main.genId()
-            else:
-                try:
-                    parent_map[title].remove(title)
-                except ValueError:
-                    pass
-        self.tree_updated = True
-
-    def cleanNotifsByLen(self):
-        # Remove oldest notifs if too many (MAX_NOTIFICATIONS)
-        parent_map = {c: p for p in self.feed_tree.iter() for c in p}
-        categories_notif = self.feed_tree.findall(
-            './{*}entry/{*}category[@term="notif"]', NS
-        )
-        entries = [parent_map[cat] for cat in categories_notif]
-        if len(entries) > MAX_NOTIFICATIONS:
-            LOG.info("Too many notifications detected, removing oldest ones")
-            entries_to_remove = entries[:MAX_NOTIFICATIONS]
-            for entry_to_remove in entries_to_remove:
-                parent_map[entry_to_remove].remove(entry_to_remove)
-            self.tree_updated = True
-
-    def cleanNotifsByAge(self):
-        # Remove oldest notifs (MAX_NOTIFICATION_AGE)
-        parent_map = {c: p for p in self.feed_tree.iter() for c in p}
-        categories_notif = self.feed_tree.findall(
-            './{*}entry/{*}category', NS
-        )
-        entries = [parent_map[cat] for cat in categories_notif]
-        entry_to_remove = []
-        for entry in entries:
-            updated_text = Main.findOrCreate(entry, "updated").text
-            try:
-                updated_date = datetime.fromisoformat(updated_text)
-            except TypeError or ValueError as exception:
-                LOG.error(f"Error parsing updated_time {exception}")
-                updated_date = datetime.min
-            if updated_date + MAX_NOTIFICATION_AGE < datetime.now().astimezone():
-                entry_to_remove.append(entry)
-        for entry in entry_to_remove:
-            LOG.info(
-                f"Notification expired (max age {MAX_NOTIFICATION_AGE}), removing\n{ET.tostring(entry)}"
-            )
-            parent_map[entry].remove(entry)
-            self.tree_updated = True
-
-    def createNotification(self, notification):
-        # Create a new notification
-        title, message, updated = notification
-        ET.register_namespace("", XMLD)
-        entry = ET.fromstring(
-            NOTIFICATION_ENTRY.replace("[HOST]", self.host)
-            .replace("[HOST]", self.host)
-            .replace("[TITLE]", str(title))
-            .replace("[TITLE_LINK]", str(title).strip().replace(" ", "_"))
-            .replace("[ID]", Main.genId())
-            .replace("[MESSAGE]", str(message))
-            .replace("[UPDATED]", str(updated))
-        )
-        self.feed_tree.append(entry)
+    def setUpdated(self):
+        # Feed modified: to be written at the end of the loop
         Main.findOrCreate(self.feed_tree, "updated").text = Main.genTime()
         self.tree_updated = True
 
-    def checkExpiredEntries(self):
-        # Check online entries if no new update for too long -> offline
-        parent_map = {c: p for p in self.feed_tree.iter() for c in p}
-        categories_update = self.feed_tree.findall(
-            './{*}entry/{*}category[@term="update"]', NS
-        )
-        entries = [parent_map[cat] for cat in categories_update]
-        for entry in entries:
-            summary = Main.findOrCreate(entry, "summary")
-            if summary.text == "online":
-                updated = Main.findOrCreate(entry, "updated")
-                try:
-                    updated_date = datetime.fromisoformat(updated.text)
-                except TypeError or ValueError as exception:
-                    LOG.error(f"Error parsing updated_time {exception}")
-                    updated_date = datetime.min
+    def getEntries(self, term):
+        # Entries of a category: "update" (hosts) or "notif"
+        return [
+            entry
+            for entry in self.feed_tree.findall("entry", NS)
+            if any(cat.get("term") == term for cat in entry.findall("category", NS))
+        ]
 
-                if updated_date + OFFLINE_DELAY < datetime.now().astimezone():
-                    LOG.info(f"{entry} switch to offline")
-                    summary.text = "offline"
-                    updated.text = Main.genTime()
-                    Main.findOrCreate(self.feed_tree, "updated").text = Main.genTime()
-                    Main.findOrCreate(entry, "id").text = Main.genId()
-                    self.tree_updated = True
+    def getHostEntries(self, host):
+        return [
+            entry
+            for entry in self.getEntries("update")
+            if entry.findtext("title", "", NS) == host
+        ]
+
+    def createEntry(self, term, title, summary, updated):
+        entry = ET.SubElement(self.feed_tree, f"{{{XMLD}}}entry")
+        Main.findOrCreate(entry, "title").text = title
+        Main.findOrCreate(entry, "category").set("term", term)
+        Main.findOrCreate(entry, "link").set("href", f"https://{self.host}/#status")
+        Main.findOrCreate(entry, "id").text = Main.genId()
+        Main.findOrCreate(entry, "updated").text = updated
+        Main.findOrCreate(entry, "summary").text = summary
+        self.setUpdated()
+
+    def removeEntry(self, entry):
+        self.feed_tree.remove(entry)
+        self.setUpdated()
+
+    def setStatus(self, entry, status, updated):
+        # A new id on each status change: displayed as a new entry by feed readers
+        summary = Main.findOrCreate(entry, "summary")
+        if summary.text != status:
+            LOG.info(f"{entry.findtext('title', '', NS)} switch to {status}")
+            summary.text = status
+            Main.findOrCreate(entry, "id").text = Main.genId()
+        Main.findOrCreate(entry, "updated").text = updated
+        Main.findOrCreate(entry, "link").set("href", f"https://{self.host}/#status")
+        self.setUpdated()
+
+    def removeHosts(self):
+        for name, _, _ in Main.takeFiles(FEED_REMOVE_LOCATION):
+            entries = self.getHostEntries(Main.cleanText(name))
+            LOG.info(f"Removing host {name} ({len(entries)} found)")
+            for entry in entries:
+                self.removeEntry(entry)
+
+    def updateHosts(self):
+        # Update or add the hosts seen since the last check
+        for name, mtime, _ in Main.takeFiles(FEED_UPDATE_LOCATION):
+            host = Main.cleanText(name)
+            updated = Main.genTime(mtime)
+            LOG.info(f"New update detected: {host} ({updated})")
+            entries = self.getHostEntries(host)
+            if not entries:
+                self.createEntry("update", host, "online", updated)
+                continue
+            self.setStatus(entries[0], "online", updated)
+            for duplicate in entries[1:]:
+                self.removeEntry(duplicate)
+
+    def addNotifications(self):
+        # First line: title, the rest: message
+        for name, mtime, content in Main.takeFiles(NOTIFICATION_UPDATE_LOCATION):
+            title, _, message = content.partition("\n")
+            title = Main.cleanText(title)
+            if not title:
+                LOG.error(f"Notification {name} ignored, no title: {content!r}")
+                continue
+            LOG.info(f"New notification detected: {title}")
+            self.createEntry(
+                "notif", title, Main.cleanText(message), Main.genTime(mtime)
+            )
+
+    def checkExpiredHosts(self):
+        # Online hosts without new update for too long -> offline
+        for entry in self.getEntries("update"):
+            if entry.findtext("summary", "", NS) != "offline" and Main.isOlderThan(
+                entry, OFFLINE_DELAY
+            ):
+                self.setStatus(entry, "offline", Main.genTime())
+
+    def cleanNotifs(self):
+        # Remove notifications too old, then the oldest ones if there are too many.
+        # Hosts are kept: an offline one stays displayed until "feed-update remove"
+        for entry in self.getEntries("notif"):
+            if Main.isOlderThan(entry, MAX_NOTIFICATION_AGE):
+                LOG.info(f"Notification expired: {entry.findtext('title', '', NS)}")
+                self.removeEntry(entry)
+        entries = sorted(self.getEntries("notif"), key=Main.getUpdated)
+        for entry in entries[: max(0, len(entries) - MAX_NOTIFICATIONS)]:
+            LOG.info(f"Too many notifications: {entry.findtext('title', '', NS)}")
+            self.removeEntry(entry)
+
+    def writeFeedTree(self):
+        # Temp file in the same directory, then renamed: nginx never serves a partial feed
+        LOG.info(f"Writing new feed to {ATOM_PATH}")
+        directory, name = os.path.split(ATOM_PATH)
+        tmp_path = os.path.join(directory, f".{name}.tmp")
+        self.tree.write(tmp_path, encoding="utf-8", xml_declaration=True)
+        os.replace(tmp_path, ATOM_PATH)
+
+    def check(self):
+        self.removeHosts()
+        self.updateHosts()
+        self.addNotifications()
+        self.checkExpiredHosts()
+        self.cleanNotifs()
+
+        # If changes write new atom.xml
+        if self.tree_updated:
+            try:
+                self.writeFeedTree()
+                self.tree_updated = False
+            except OSError as exception:
+                # Changes are kept in memory, written at the next check
+                LOG.error(f"Error trying to write {ATOM_PATH}: {exception}")
 
     def checkLoop(self):
         LOG.info("Starting feed_update check loop")
         Main.checkPath()
         self.importTree()
-        # Infinite check loop
         while True:
-            # Clean overflowing notifications
-            self.cleanNotifsByLen()
-
-            # Clean oldest notifications
-            self.cleanNotifsByAge()
-
-            # Retrieve and append new status update
-            update_list = self.getUpdateList()
-            if update_list:
-                LOG.info(f"New update detected {update_list}")
-                for update in update_list:
-                    self.updateStatus(update)
-
-            # Retrieve and append new notifications
-            notification_list = self.getNotificationList()
-            if notification_list:
-                LOG.info(f"New notification detected {notification_list}")
-                for notification in notification_list:
-                    self.createNotification(notification)
-
-            # Check and switch expired update entries
-            self.checkExpiredEntries()
-
-            # If changes write new atom.xml
-            if self.tree_updated:
-                self.writeFeedTree()
-                self.tree_updated = False
-
-            LOG.debug(f"Sleeping for {LOOP_INTERVAL} seconds")
+            self.check()
             time.sleep(LOOP_INTERVAL)
-
-    def writeFeedTree(self):
-        # Write file in temp dir, then overwrite/move to ATOM_PATH
-        with TemporaryDirectory(dir=TMP_DIR) as tmpdirname:
-            LOG.info(f"Writing new feed to {ATOM_PATH}")
-            filepath = os.path.join(tmpdirname, "atom.xml")
-            self.tree.write(filepath, encoding="utf-8", xml_declaration=True)
-            shutil.move(filepath, ATOM_PATH)
 
     @staticmethod
     def addNotification(title, summary):
         # Create a new notification for the check loop
+        title = Main.cleanText(title)
+        if not title:
+            sys.exit("Empty notification title")
         LOG.info(f"Writing notification: {title}")
-        file_path = os.path.join(
-            NOTIFICATION_UPDATE_LOCATION, str(round(time.time() * 100000))
+        Main.dropFile(
+            NOTIFICATION_UPDATE_LOCATION,
+            str(time.time_ns()),
+            f"{title}\n{Main.cleanText(summary)}",
         )
-        try:
-            with open(file_path, "w") as file:
-                file.write(title + os.linesep + summary)
-        except Exception as write_exception:
-            LOG.error(f"Error trying to write {file_path}: {write_exception}")
 
     @staticmethod
     def addUpdate(host):
         # Create a new status update for the check loop
+        Main.checkHost(host)
         LOG.info(f"Writing host update: {host}")
-        file_path = os.path.join(FEED_UPDATE_LOCATION, host)
+        Main.dropFile(FEED_UPDATE_LOCATION, host)
+
+    @staticmethod
+    def addRemoval(host):
+        # Ask the check loop to remove a host, with its waiting update if any
+        Main.checkHost(host)
+        LOG.info(f"Writing host removal: {host}")
         try:
-            with open(file_path, "a"):
-                os.utime(file_path)
-        except Exception as write_exception:
-            LOG.error(f"Error trying to write {file_path}: {write_exception}")
+            os.remove(os.path.join(FEED_UPDATE_LOCATION, host))
+        except FileNotFoundError:
+            pass
+        Main.dropFile(FEED_REMOVE_LOCATION, host)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        raise Exception(USAGE)
-    if sys.argv[1] == "loop":
-        if len(sys.argv) != 2:
-            raise Exception(USAGE)
-        Main().checkLoop()
-    elif sys.argv[1] == "notif":
-        if len(sys.argv) != 4:
-            raise Exception(USAGE)
-        Main().addNotification(sys.argv[2], sys.argv[3])
-    elif sys.argv[1] == "update":
-        if len(sys.argv) != 3:
-            raise Exception(USAGE)
-        Main().addUpdate(sys.argv[2])
-    else:
-        raise Exception(USAGE)
+    command, args = "".join(sys.argv[1:2]), sys.argv[2:]
+    if COMMAND_ARGS.get(command) != len(args):
+        sys.exit(USAGE)
+    try:
+        main = Main()
+        if command == "loop":
+            main.checkLoop()
+        elif command == "notif":
+            main.addNotification(*args)
+        elif command == "update":
+            main.addUpdate(*args)
+        elif command == "remove":
+            main.addRemoval(*args)
+    except OSError as os_error:
+        LOG.error(f"feed-update {command} failed: {os_error}")
+        sys.exit(1)

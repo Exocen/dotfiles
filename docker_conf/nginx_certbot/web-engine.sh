@@ -21,7 +21,7 @@ render /root/nginx-confs/fifo-nginx.conf /etc/nginx/nginx.conf
 
 # Names the certificate must cover: a subdomain added here expands the existing
 # certificate at the next start (nginx-confs/nginx.conf needs its server block too)
-SUBDOMAINS="git mail fb www vw stream game"
+SUBDOMAINS="git mail fb www vw stream game status"
 
 cert_domains() {
     # Names covered by the certificate nginx serves (http3-spec.conf), space-separated

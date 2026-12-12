@@ -485,7 +485,11 @@
     (async function start() {
       console.log("banana");
 
-      const response = await fetch("atom.xml");
+      // feed-update.py sets a host offline after 1 h without ping, checked every 15 min:
+      // an "online" older than that (+ 5 min margin) means the feed itself is no longer updated
+      const MAX_ONLINE_AGE = (60 + 15 + 5) * 60 * 1000;
+
+      const response = await fetch("atom.xml", { cache: 'no-store' });
       const categories = [].slice.call((new DOMParser()).parseFromString(await response.text(), "text/xml").getElementsByTagName("category"));
       const entries = categories.filter((category) => typeof category === 'object' && 'attributes' in category && category.attributes.term.value == 'update').map((category) => category.parentNode);
       const gridContainer = document.querySelector('#status .grid');
@@ -494,18 +498,15 @@
           const title = entry.getElementsByTagName("title")[0].textContent;
           const summary = entry.getElementsByTagName("summary")[0].textContent;
           const updated = entry.getElementsByTagName("updated")[0].textContent;
-          const status = summary === "online" ? "🟢" : "🔴";
-          //TODO check en fonction de la date ou juste online ?
+          const fresh = Date.now() - Date.parse(updated) < MAX_ONLINE_AGE;
+          const status = summary !== "online" ? "🔴" : fresh ? "🟢" : "⚪";
 
-          gridContainer.insertAdjacentHTML(
-            'beforeend',
-            `
-                <div class="block">
-                  <h3>${title} ${status}</h3>
-                  <p>${updated}</p>
-                </div>
-                `
-          );
+          // textContent: nothing from the feed is interpreted as HTML
+          const block = document.createElement('div');
+          block.className = 'block';
+          block.appendChild(document.createElement('h3')).textContent = `${title} ${status}`;
+          block.appendChild(document.createElement('p')).textContent = updated;
+          gridContainer.appendChild(block);
         })
       }
     })();
