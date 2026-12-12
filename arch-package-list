@@ -25,7 +25,7 @@ grim slurp jq wf-recorder
 # Brightness tool
 #clight
 # Stats utils
-acpi sysstat
+acpi sysstat pacman-contrib
 # Disk Usage tool
 ncdu
 # Mail client

@@ -1,23 +1,27 @@
 #!/bin/bash
+# Waybar module: fullest mounted filesystem, all of them in the tooltip.
+# The "class" (warning/high/critical) is colored in style.css.
 
 full_list=$(lsblk -o mountpoint,fsuse% | sort -k2,2n | grep -P '\d%' | awk '{$1=$1};1') || exit 0
-text=$(echo "$full_list" | tail -n 1)
+text=${full_list##*$'\n'}
 #replace \n by \r (waybar multilines)
 tooltip="${full_list//$'\n'/$'\\r'}"
 
-percentage=`echo $text | grep -oP '\d+(?=%)'`
+percentage=${text##* }
+percentage=${percentage%\%}
 if ! [[ "$percentage" =~ ^[0-9]+$ ]]; then
-    text=""
-    tooltip=""
-elif [ $percentage -ge 95 ]; then
-    text="<span font='14' color='#05e4fc'>󰋊 </span><span color='#FF0000'>$text</span>"
-elif  [ $percentage -ge 90 ]; then
-    text="<span font='14' color='#05e4fc'>󰋊 </span><span color='#FF5D00'>$text</span>"
-elif  [ $percentage -ge 80 ]; then
-    text="<span font='14' color='#05e4fc'>󰋊 </span><span color='#FFA500'>$text</span>"
-else
-    text="<span font='14' color='#05e4fc'>󰋊 </span><span>$text</span>"
+    echo '{"text": "", "tooltip": ""}'
+    exit 0
 fi
 
-echo "{\"text\": \"$text\", \"tooltip\": \"$tooltip\"}"
-# {"text": "$text", "alt": "$alt", "tooltip": "$tooltip", "class": "$class", "percentage": $percentage }
+if ((percentage >= 95)); then
+    class=critical
+elif ((percentage >= 90)); then
+    class=high
+elif ((percentage >= 80)); then
+    class=warning
+else
+    class=""
+fi
+
+echo "{\"text\": \"<span font='14' color='#05e4fc'>󰋊 </span>$text\", \"tooltip\": \"$tooltip\", \"class\": \"$class\", \"percentage\": $percentage}"

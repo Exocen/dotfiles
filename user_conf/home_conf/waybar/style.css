@@ -10,12 +10,6 @@
  * Keyframes
  * -------------------------------------------------------------------------- */
 
-@keyframes blink-warning {
-    from { color: orange; }
-    50% { color: white; }
-    to { color: orange; }
-}
-
 @keyframes blink-critical {
     from { color: red; }
     50% { color: white; }
@@ -55,9 +49,7 @@ tooltip label {
 
 /* Each module */
 #clock,
-#cpu,
 #mpd,
-#cava,
 #custom-vpn-status,
 #custom-capslock-status,
 #custom-pacman-status,
@@ -65,11 +57,9 @@ tooltip label {
 #memory,
 #network,
 #pulseaudio,
-#disk,
 #tray,
 #custom-iostat,
 #custom-disk-use,
-#custom-disk-use-loop,
 #custom-temp-by-name-cpu,
 #custom-temp-by-name-gpu,
 #custom-bluetooth-battery-headset,
@@ -93,42 +83,21 @@ tooltip label {
  * Module styles
  * -------------------------------------------------------------------------- */
 
-#battery {
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
-    animation-direction: alternate;
+/* Thresholds of the custom modules returning a "class" (iostat, disk-use) */
+#custom-iostat.warning, #custom-disk-use.warning {
+    color: #FFA500;
 }
 
-#battery.warning, #disk.warning {
-    color: orange;
+#custom-iostat.high, #custom-disk-use.high {
+    color: #FF5D00;
 }
 
-#battery.critical, #disk.critical {
-    color: red;
-}
-
-#battery.warning.discharging {
-    animation: blink-warning 4s infinite;
-    animation-name: blink-warning;
-    animation-duration: 3s;
-}
-
-#battery.critical.discharging {
-    animation-name: blink-critical;
-    animation-duration: 2s;
+#custom-iostat.critical, #custom-disk-use.critical {
+    color: #FF0000;
 }
 
 #custom-vpn-status {
     color:#9b59b6;
-}
-
-#cpu.warning {
-    color: orange;
-    animation: blink-warning 4s infinite;
-}
-
-#cpu.critical {
-    animation: blink-critical 2s infinite;
 }
 
 #pulseaudio.muted, #custom-capslock-status {
@@ -151,14 +120,6 @@ tooltip label {
 
 #network.disconnected {
     color: orange;
-}
-
-#temperature.critical {
-    animation: blink-critical 2s infinite;
-}
-
-#window {
-    font-weight: bold;
 }
 
 button:hover {

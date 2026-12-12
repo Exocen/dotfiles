@@ -1,59 +1,90 @@
 #!/bin/bash
+# Continuous waybar module: prints one JSON line every INTERVAL seconds.
+# Usage: temp-by-name <hwmon name> [interval]   eg: temp-by-name amdgpu 5
 
 if [ -z "$1" ]; then
     echo "Error: need the name. eg amdgpu"
     exit 1
 fi
+name=$1
+interval=${2:-5}
 
-temp=""
+hwmon=""
 for d in /sys/class/hwmon/hwmon*; do
-    if [ "$(cat "$d/name" 2>/dev/null)" = "$1" ]; then
-        temp=$(cat "$d/temp1_input")
+    if [ "$(cat "$d/name" 2>/dev/null)" = "$name" ]; then
+        hwmon=$d
         break
     fi
 done
-if [ -z "$temp" ]; then
-    echo "Can't find the temperature variable for $1."
+if [ -z "$hwmon" ] || [ ! -r "$hwmon/temp1_input" ]; then
+    echo "Can't find the temperature variable for $name."
     exit 1
 fi
 
-if echo $1 | grep -i "gpu" &>/dev/null ;then
-    GPU_FILE="/sys/class/drm/card1/device/gpu_busy_percent"
-    if [ -z "$GPU_FILE" ]; then
+if [[ "${name,,}" == *gpu* ]]; then
+    is_gpu=1
+    GPU_FILE="$hwmon/device/gpu_busy_percent"
+    if [ ! -r "$GPU_FILE" ]; then
         echo "Error: cant find $GPU_FILE"
         exit 1
     fi
-    busy_full=$(cat $GPU_FILE)
-    busy_percent=$busy_full
     color="#138d75"
 else
-    #TODO there is already an interval, no need to sleep
-    busy_full=$(awk '{u=$2+$4; t=$2+$4+$5; if (NR==1){u1=u; t1=t;} else print ($2+$4-u1) * 100 / (t-t1) ;}' <(grep 'cpu ' /proc/stat) <(sleep 0.5; grep 'cpu ' /proc/stat))
-    busy_percent=$(printf "%.0f\n" "$busy_full")
+    is_gpu=0
     color="#A81D00"
 fi
-tooltip="$1: $temp m°C\\rLoad: $busy_full%"
-temp=$(( temp / 1000 ))
 
-if [ $temp -ge 90 ]; then
-    text="<span font='14' color='$color'> </span><span color='#FF0000'>$temp°C</span>"
-elif  [ $temp -ge 70 ]; then
-    text="<span font='14' color='$color'> </span><span color='#FFA500'>$temp°C</span>"
-else
-    text="<span font='14' color='$color'> </span><span>$temp°C</span>"
+# CPU load = delta of /proc/stat between two iterations (no extra sleep)
+read_cpu() {
+    local _ user nice system idle _rest
+    read -r _ user nice system idle _rest < /proc/stat
+    cpu_used=$((user + system))
+    cpu_total=$((user + system + idle))
+}
+
+colorize() { # $1 value, $2 icon, $3 displayed text
+    if [ "$1" -ge 90 ]; then
+        echo "<span font='14' color='$color'>$2</span><span color='#FF0000'>$3</span>"
+    elif [ "$1" -ge 70 ]; then
+        echo "<span font='14' color='$color'>$2</span><span color='#FFA500'>$3</span>"
+    else
+        echo "<span font='14' color='$color'>$2</span><span>$3</span>"
+    fi
+}
+
+if (( ! is_gpu )); then
+    read_cpu
+    prev_used=$cpu_used
+    prev_total=$cpu_total
+    sleep 0.5 # only for the first value
 fi
 
-if (( $busy_percent <= 9 )); then
-    busy_percent=" $busy_percent"
-fi
-if [ $busy_percent -ge 90 ]; then
-    text="$text <span font='14' color='$color'></span><span color='#FF0000'>$busy_percent%</span>"
-elif  [ $busy_percent -ge 70 ]; then
-    text="$text <span font='14' color='$color'></span><span color='#FFA500'>$busy_percent%</span>"
-else
-    text="$text <span font='14' color='$color'></span><span>$busy_percent%</span>"
-fi
+while true; do
+    temp_raw=$(< "$hwmon/temp1_input")
 
+    if (( is_gpu )); then
+        busy_full=$(< "$GPU_FILE")
+        busy_percent=$busy_full
+    else
+        read_cpu
+        delta_total=$((cpu_total - prev_total))
+        if (( delta_total > 0 )); then
+            busy_full=$(awk -v u=$((cpu_used - prev_used)) -v t=$delta_total 'BEGIN{printf "%.2f", u * 100 / t}')
+        else
+            busy_full=0
+        fi
+        busy_percent=$(printf "%.0f" "$busy_full")
+        prev_used=$cpu_used
+        prev_total=$cpu_total
+    fi
 
-echo "{\"text\": \"$text\", \"tooltip\": \"$tooltip\"}"
+    tooltip="$name: $temp_raw m°C\\rLoad: $busy_full%"
+    temp=$(( temp_raw / 1000 ))
+
+    busy_text=$(printf "%2d%%" "$busy_percent")
+    text="$(colorize "$temp" " " "$temp°C") $(colorize "$busy_percent" "" "$busy_text")"
+
+    echo "{\"text\": \"$text\", \"tooltip\": \"$tooltip\"}"
+    sleep "$interval"
+done
 # {"text": "$text", "alt": "$alt", "tooltip": "$tooltip", "class": "$class", "percentage": $percentage }

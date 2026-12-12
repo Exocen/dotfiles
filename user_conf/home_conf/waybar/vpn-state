@@ -1,19 +1,53 @@
 #!/bin/bash
+# Continuous waybar module: lock icon while a VPN interface (wg*/tun*) exists,
+# plus the exit IP when mullvad is connected.
+# Refreshed on mullvad state changes (mullvad status listen) and every 5 s
+# (other VPNs, or mullvad daemon not running).
 
-status=$(ls /sys/class/net/*wg* &>/dev/null || ls /sys/class/net/*tun* &>/dev/null ; echo $?)
-ip=""
+ICON='󰌾'
+IP_RE='IPv[0-9]:[[:space:]]*([^[:space:]]+)[[:space:]]*$'
 
-if [ "$status" == 0 ]; then
-    if mullvad -V &>/dev/null; then
-        mullvad_status=`mullvad status`
-        if echo $mullvad_status | grep Connected &>/dev/null; then
-            pre_ip=$(echo $mullvad_status | grep -oP "IPv\d:\s*\K\S*$")
-            if [[ ! -z "$pre_ip" ]]; then
-                ip=" <span color='#FFFFFF'>$pre_ip</span>"
+has_mullvad=0
+ev_fd=""
+listen_pid=""
+if mullvad -V &>/dev/null; then
+    has_mullvad=1
+    exec {ev_fd}< <(exec mullvad status listen 2>/dev/null)
+    listen_pid=$!
+fi
+trap '[ -n "$listen_pid" ] && kill "$listen_pid" 2>/dev/null' EXIT
+trap exit TERM INT HUP PIPE
+
+last=$'\1'
+render() {
+    local text="" status
+    if compgen -G '/sys/class/net/*wg*' >/dev/null || compgen -G '/sys/class/net/*tun*' >/dev/null; then
+        text=$ICON
+        if ((has_mullvad)); then
+            status=$(mullvad status 2>/dev/null)
+            if [[ $status == *Connected* && $status =~ $IP_RE ]]; then
+                text="$text <span color='#FFFFFF'>${BASH_REMATCH[1]}</span>"
             fi
         fi
     fi
-    echo "󰌾$ip"
-else
-    echo ''
-fi
+    if [ "$text" != "$last" ]; then
+        echo "$text"
+        last=$text
+    fi
+}
+
+while true; do
+    render
+    if [ -n "$ev_fd" ]; then
+        if read -r -t 5 -u "$ev_fd" _; then
+            # one state change emits several lines: drain them, then refresh once
+            while read -r -t 0.2 -u "$ev_fd" _; do :; done
+        elif (($? <= 128)); then
+            # listen ended (daemon not running): plain polling
+            exec {ev_fd}<&-
+            ev_fd=""
+        fi
+    else
+        sleep 5
+    fi
+done

@@ -1,69 +1,28 @@
 #!/bin/bash
-IOFILE=$XDG_RUNTIME_DIR/iostat.log
-IOFILE2=$XDG_RUNTIME_DIR/iostat-old.log
+# Continuous waybar module: busiest disk (%util), all disks in the tooltip.
+# iostat prints a report every 2 s, awk turns each one into a JSON line.
+# The "class" (warning/high/critical) is colored in style.css.
 
-if [ ! -f $IOFILE ]; then
-    if [ -f $IOFILE2 ]; then
-        IOFILE=$IOFILE2
-    else
-        exit 0
-    fi
-fi
-
-iolist=$(tail -n 10 $IOFILE | grep -oP '\S*% \S*$' | sort -k1,1)
-iotop=`printf %s "$iolist" | tail -n 1`
-iolist=$(echo $iolist)
-end=""
-b=0
-
-for (( i=0; i<${#iolist}; i++ )); do
-    char="${iolist:$i:1}"
-    if [ "$char" == " " ]; then
-        if [ $b = 0 ]; then
-            b=1
-        end=$end$char
-    else
-        b=0
-    end=$end"\r"
-        fi
-    else
-    end=$end$char
-    fi
-done
-
-
-# get longuest word char count (every output should have the same char count)
-percentage=`echo $iotop | grep -oP '^\d*'`
-for word in $iolist; do
-    if (( ${#word} > max_len )); then
-        max_len=${#word}
-    fi
-done
-if [[ "$percentage" =~ ^[0-9]+$ ]] && [ $percentage -lt 10 ]; then
-    space_to_add="  "
-else
-    space_to_add=" "
-fi
-
-disk=$(echo $iotop | grep -oP '\S*$')
-disk_char_diff=$((max_len - "${#disk}" ))
-
-    for ((i=0; i<disk_char_diff; i++)); do
-        space_to_add+=" "
-    done
-    result="$disk$space_to_add$percentage%"
-
-    if ! [[ "$percentage" =~ ^[0-9]+$ ]]; then
-        text=""
-    elif [ $percentage -ge 90 ]; then
-        text="<span font='14' color='#FFBF00'>󱛟 </span><span color='#FF0000'>$result</span>"
-    elif  [ $percentage -ge 70 ]; then
-        text="<span font='14' color='#FFBF00'>󱛟 </span><span color='#FF5D00'>$result</span>"
-    elif  [ $percentage -ge 50 ]; then
-        text="<span font='14' color='#FFBF00'>󱛟 </span><span color='#FFA500'>$result</span>"
-    else
-        text="<span font='14' color='#FFBF00'>󱛟 </span><span>$result</span>"
-    fi
-
-    echo {\"text\": \""$text"\", \"tooltip\": \""$end"\"}
-    # {"text": "$text", "alt": "$alt", "tooltip": "$tooltip", "class": "$class", "percentage": $percentage }
+LC_ALL=C iostat -dxy 2 | awk -v icon="<span font='14' color='#FFBF00'>󱛟 </span>" '
+function report(    i, j, t, w, pct, class, tooltip) {
+    # sort by %util, descending
+    for (i = 2; i <= n; i++)
+        for (j = i; j > 1 && util[j] > util[j - 1]; j--) {
+            t = util[j]; util[j] = util[j - 1]; util[j - 1] = t
+            t = dev[j]; dev[j] = dev[j - 1]; dev[j - 1] = t
+        }
+    w = 0
+    for (i = 1; i <= n; i++) {
+        if (length(dev[i]) > w) w = length(dev[i])
+        tooltip = tooltip (i > 1 ? "\\r" : "") sprintf("%5.1f%% %s", util[i], dev[i])
+    }
+    pct = int(util[1] + 0.5)
+    class = pct >= 90 ? "critical" : pct >= 70 ? "high" : pct >= 50 ? "warning" : ""
+    printf "{\"text\": \"%s%-*s %3d%%\", \"tooltip\": \"%s\", \"class\": \"%s\", \"percentage\": %d}\n", \
+        icon, w, dev[1], pct, tooltip, class, pct
+    fflush()
+}
+/^Device/      { n = 0; inreport = 1; next }
+inreport && NF { n++; dev[n] = $1; util[n] = $NF + 0; next }
+inreport       { inreport = 0; if (n) report() }
+'

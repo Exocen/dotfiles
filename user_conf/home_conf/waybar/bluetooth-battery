@@ -1,47 +1,56 @@
 #!/bin/bash
+# Waybar module: battery of a bluetooth device seen by upower.
+# Usage: bluetooth-battery <upower device name part> [disconnect]
+# eg: bluetooth-battery headset
 
-#device=`pactl list sinks | grep -Pzo "$(pactl get-default-sink)(.|\n)*api.bluez5.address.*\"\K.*(?=\")" | tr '\0' '\n'`
-#percentage=`bluetoothctl info $device | grep -oP "Battery Percentage.*\(\K\d+(?=\))"`
-device=$(upower -e | grep "$1")
-percentage=`upower -i "$device" | grep -oP "percentage:\D*\K\d+(?=%)(?!.*,)"`
+device=""
+while read -r d; do
+    if [[ $d == *"$1"* ]]; then
+        device=$d
+        break
+    fi
+done < <(upower -e)
+
+if [ -z "$device" ]; then
+    echo '{"text": "", "tooltip": ""}'
+    exit 0
+fi
+
+# Single upower call, parsed with bash
+info=$(upower -i "$device")
+serial=""
+[[ $info =~ serial:[[:space:]]*([^$'\n']*) ]] && serial=${BASH_REMATCH[1]}
 
 if [[ "$2" == "disconnect" ]]; then
-    bluetoothctl disconnect `upower -i $device | grep -oP "serial:\s*\K.*$"`
+    bluetoothctl disconnect "$serial"
     exit 0
 fi
 
-if [[ "$1" == "ps_controller" ]];  then
-    model="<span font='14' color='#2e6db4'>󰐔</span>"
-elif [[ "$1" == "headset" ]];  then
-    model=
-else
-    model=""
-fi
-
-if upower -i "$device" | grep -oP "battery\S*?symbolic" | grep "charging" &>/dev/null; then
-    is_charging=󱐋
-else
-    is_charging=""
-fi
-
-#tooltip=`pactl list sinks | grep -Pzo "$(pactl get-default-sink)(.|\n)*media\.name.*\"\K.*(?=\")" | tr '\0' '\n'`
-tooltip=`upower -i $device | grep -oP "serial:\s*\K.*$" | tr '\0' '\n'`
-
-if [ -z "${device}" ] || [ -z "${percentage}" ] ; then
-    echo "{\"text\": \"\", \"tooltip\": \"\"}"
+percentage=""
+[[ $info =~ percentage:[[:space:]]*([0-9]+)% ]] && percentage=${BASH_REMATCH[1]}
+if [ -z "$percentage" ]; then
+    echo '{"text": "", "tooltip": ""}'
     exit 0
 fi
 
-if [ $percentage -ge 70 ]; then
-    text="<span font='14' color='#28b463'>$model 󱊣$is_charging </span><span>$percentage%</span>"
-elif  [ $percentage -ge 35 ]; then
-    text="<span font='14' color='#28b463'>$model 󱊢$is_charging </span><span>$percentage%</span>"
-elif  [ $percentage -ge 10 ]; then
-    text="<span font='14' color='#FFA500'>$model 󱊡$is_charging </span><span>$percentage%</span>"
-elif  [ $percentage -lt 10 ]; then
-    text="<span font='14' color='#FF0000'>$model 󰂎$is_charging </span><span>$percentage%</span>"
+case $1 in
+ps_controller) model="<span font='14' color='#2e6db4'>󰐔</span>" ;;
+headset) model= ;;
+*) model="" ;;
+esac
+
+is_charging=""
+[[ $info =~ battery[^[:space:]]*charging[^[:space:]]*symbolic ]] && is_charging=󱐋
+
+if ((percentage >= 70)); then
+    color='#28b463' icon=󱊣
+elif ((percentage >= 35)); then
+    color='#28b463' icon=󱊢
+elif ((percentage >= 10)); then
+    color='#FFA500' icon=󱊡
+else
+    color='#FF0000' icon=󰂎
 fi
+text="<span font='14' color='$color'>$model $icon$is_charging </span><span>$percentage%</span>"
 
-
-echo "{\"text\": \"$text\", \"tooltip\": \"$tooltip\"}"
-# {"text": "$text", "alt": "$alt", "tooltip": "$tooltip", "class": "$class", "percentage": $percentage }
+echo "{\"text\": \"$text\", \"tooltip\": \"$serial\"}"

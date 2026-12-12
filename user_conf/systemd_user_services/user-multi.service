@@ -3,7 +3,7 @@ Description=Start Sway graphical session helper units
 PartOf=sway-session.target
 After=sway-session.target
 Requisite=sway-session.target
-Wants=iostat-info.service pacman-auto-sync.timer waybar.service dunst.service swayidle.service cliphist.service squeekboard.service mpd.service
+Wants=waybar.service dunst.service swayidle.service cliphist.service squeekboard.service mpd.service
 Before=waybar.service dunst.service swayidle.service cliphist.service squeekboard.service
 
 [Service]

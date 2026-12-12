@@ -1,22 +1,63 @@
 #!/bin/bash
-COUNT_FILE_PATH=$XDG_RUNTIME_DIR/waybar/pacman-update-count
-UPDATE_LIST=`pacman -Qu`
-if [[ -n "$UPDATE_LIST" ]]; then
-    COUNT=`echo "$UPDATE_LIST" | wc -l`
-    if [ "$COUNT" -gt 0 ] ; then
-        mkdir -p $XDG_RUNTIME_DIR/waybar
-        if [ ! -f $COUNT_FILE_PATH ] || [ "$(( `cat $COUNT_FILE_PATH`))" -ne "$COUNT" ] ; then
-            notify-send -t 15000 -r 40 "$COUNT packages to update" "$(head -n 30 <<< $UPDATE_LIST)"
-            echo "$COUNT" > "$COUNT_FILE_PATH"
-        fi
-        text="<span font='14' color='#994F00'>󱍸 </span>$COUNT"
-        tooltip="Updates available:\r${UPDATE_LIST//$'\n'/'\r'}"
-        echo "{\"text\": \"$text\", \"tooltip\": \"$tooltip\"}"
-        exit 0
-    fi
-else
-    rm -f $COUNT_FILE_PATH
-fi
-echo "{\"text\": \"\", \"tooltip\": \"\"}"
+# Continuous waybar module: number of pending updates.
+# checkupdates (pacman-contrib) syncs a temporary copy of the sync db every hour:
+# no root, no lock on the real db, no partial-upgrade risk of a bare `pacman -Sy`.
+# As soon as the local db changes (after an upgrade), counts again without network.
 
-# {"text": "$text", "alt": "$alt", "tooltip": "$tooltip", "class": "$class", "percentage": $percentage }
+SYNC_EVERY=3600
+RETRY_AFTER=300
+CHECK_EVERY=10
+LOCAL_DB=/var/lib/pacman/local
+dir=$XDG_RUNTIME_DIR/waybar
+COUNT_FILE_PATH=$dir/pacman-update-count
+STAMP=$dir/pacman-local-stamp
+mkdir -p "$dir"
+
+last=$'\1'
+output() {
+    local json=$1
+    if [ "$json" != "$last" ]; then
+        echo "$json"
+        last=$json
+    fi
+}
+
+# $@: extra checkupdates options
+update() {
+    local list rc count
+    list=$(checkupdates "$@" 2>/dev/null)
+    rc=$?
+    # 0: updates, 2: none, anything else: failure (network...), keep the display
+    if ((rc == 2)); then
+        rm -f "$COUNT_FILE_PATH"
+        output '{"text": "", "tooltip": ""}'
+        return
+    fi
+    ((rc == 0)) && [ -n "$list" ] || return 1
+    count=$(grep -c '' <<<"$list")
+    if [ ! -f "$COUNT_FILE_PATH" ] || [ "$(<"$COUNT_FILE_PATH")" != "$count" ]; then
+        notify-send -t 15000 -r 40 "$count packages to update" "$(head -n 30 <<<"$list")"
+        echo "$count" >"$COUNT_FILE_PATH"
+    fi
+    output "{\"text\": \"<span font='14' color='#994F00'>󱍸 </span>$count\", \"tooltip\": \"Updates available:\\r${list//$'\n'/\\r}\"}"
+}
+
+sync_db() {
+    : >"$STAMP"
+    if update; then
+        next_sync=$((SECONDS + SYNC_EVERY))
+    else
+        next_sync=$((SECONDS + RETRY_AFTER))
+    fi
+}
+
+sync_db
+while true; do
+    sleep "$CHECK_EVERY"
+    if ((SECONDS >= next_sync)); then
+        sync_db
+    elif [[ $LOCAL_DB -nt $STAMP ]]; then
+        : >"$STAMP"
+        update --nosync
+    fi
+done

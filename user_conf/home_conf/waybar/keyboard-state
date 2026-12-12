@@ -1,27 +1,71 @@
 #!/bin/bash
-
+# Continuous waybar module: caps lock, intl layout and on-screen keyboard indicators.
+# The caps lock LED is read every 0.5 s with bash builtins (no process spawned);
+# layout and squeekboard state are only re-read when sway or gsettings report a change.
 
 LOCKED=''
-status=$(cat /sys/class/leds/*capslock/brightness 2>/dev/null)
-variant_enabled=$(swaymsg -t get_inputs | jq -r '.[] | select(.type == "keyboard")| .xkb_active_layout_name' | grep "intl" 2>/dev/null)
-text=""
+INTL=''
+OSK=''
+SCHEMA=org.gnome.desktop.a11y.applications
+KEY=screen-keyboard-enabled
+INTL_RE='"xkb_active_layout_name": *"[^"]*intl'
 
-# Caps lock enabled
-if [ "$status" == 1 ] ; then
-    text="$LOCKED"
-fi
+shopt -s nullglob
 
-# keyboard INTL enabled
-if [[ -n "$variant_enabled" ]]; then
-    text="$text"
-fi
+# Both event sources merged in one stream
+exec {ev_fd}< <(
+    swaymsg -r -t subscribe -m '["input"]' 2>/dev/null &
+    gsettings monitor "$SCHEMA" "$KEY" 2>/dev/null &
+    wait
+)
+ev_pid=$!
+cleanup() {
+    pkill -P "$ev_pid" 2>/dev/null
+    kill "$ev_pid" 2>/dev/null
+}
+trap cleanup EXIT
+trap exit TERM INT HUP PIPE
 
-# Squeekboard enabled
-if [[ "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" == "true" ]]; then
-    text="$text"
-fi
+read_event_state() {
+    intl=0
+    osk=0
+    [[ $(swaymsg -t get_inputs -r) =~ $INTL_RE ]] && intl=1
+    [ "$(gsettings get "$SCHEMA" "$KEY")" = true ] && osk=1
+    # keyboards can be (un)plugged: refreshed on input events
+    leds=(/sys/class/leds/*capslock/brightness)
+}
 
-# add a space bettween char + trim spaces
-text=`echo $text | sed 's/./& /g; s/^ //; s/ $//'`
+# On if any keyboard has its caps lock LED lit
+caps_on() {
+    local f v
+    for f in "${leds[@]}"; do
+        read -r v <"$f" && [ "$v" != 0 ] && return 0
+    done
+    return 1
+}
 
-echo "{\"text\": \"$text\"}"
+last=$'\1'
+render() {
+    local icons=()
+    caps_on && icons+=("$LOCKED")
+    ((intl)) && icons+=("$INTL")
+    ((osk)) && icons+=("$OSK")
+    local text="${icons[*]}"
+    if [ "$text" != "$last" ]; then
+        echo "{\"text\": \"$text\"}"
+        last=$text
+    fi
+}
+
+read_event_state
+while true; do
+    render
+    if read -r -t 0.5 -u "$ev_fd" _; then
+        # one change emits several lines: drain them, then refresh once
+        while read -r -t 0.05 -u "$ev_fd" _; do :; done
+        read_event_state
+    elif (($? <= 128)); then
+        # end of stream (sway restarted?): exit, waybar restarts the module
+        exit 1
+    fi
+done

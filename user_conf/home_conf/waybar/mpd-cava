@@ -1,63 +1,127 @@
 #!/bin/bash
+# Continuous waybar module: current mpd song, with a cava visualizer while playing.
+# Paused/stopped: waits for mpd events (mpc idle), no polling.
+# Playing: one line per cava frame, mpd state refreshed at most once per second.
 
-mkdir -p $XDG_RUNTIME_DIR/waybar
-LOCKFILE="$XDG_RUNTIME_DIR/waybar/$(basename "$0").lock"
-CONFIG_FILE="$XDG_RUNTIME_DIR/waybar/waybar-cava-config"
-[ -f "$LOCKFILE" ] && ps -p "$(cat "$LOCKFILE")" >/dev/null && echo "$(basename "$0") is already running." && exit 1 || echo $$ >"$LOCKFILE"
-trap "rm -f $LOCKFILE && exit 0" EXIT INT TERM
+dir=$XDG_RUNTIME_DIR/waybar
+mkdir -p "$dir"
+CONFIG_FILE=$dir/waybar-cava-config
 
-bar="▁▂▃▄▅▆▇█"
-dict="s/;//g;"
+# Single instance (a waybar restart can overlap the previous one)
+exec {lock_fd}>"$dir/mpd-cava.lock"
+flock -n "$lock_fd" || { echo "$(basename "$0") is already running." >&2; exit 1; }
+
+bars=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
 barsize=80
-halfbar=$(($barsize/2))
+halfbar=$((barsize / 2))
+green="#28b463"
+play_icon="<span font='14' color='$green'>󰐊</span>"
+pause_icon="<span font='14' color='$green'>󰏤</span>"
 
-# creating "dictionary" to replace char with bar
-i=0
-while [ $i -lt ${#bar} ]
-do
-    dict="${dict}s/$i/${bar:$i:1}/g;"
-    i=$((i=i+1))
-done
+# Rewritten at each start, so a change here applies at the next launch
+cat >"$CONFIG_FILE" <<EOF
+[general]
+bars = $barsize
+framerate = 30
 
-if ! [ -f "$CONFIG_FILE" ]; then
-    # write cava config
-    echo "
-    [general]
-    bars = $barsize
+[output]
+method = raw
+raw_target = /dev/stdout
+data_format = ascii
+ascii_max_range = $((${#bars[@]} - 1))
+EOF
 
-    [output]
-    method = raw
-    raw_target = /dev/stdout
-    data_format = ascii
-    ascii_max_range = $((${#bar}-1))
-    " > $CONFIG_FILE
-fi
-
-mpc_text=`mpc`
-
-if echo $mpc_text | grep "paused" &>/dev/null ; then
-    song=`echo $mpc_text | grep -oP "^.*(?=\[)" | sed -e 's/\&/&amp;/g'`
-    status="<span font='14' color='#28b463'>󰏤</span>"
-    echo $status $song
-    # cava should only run if a song is playing
-elif echo $mpc_text | grep "playing" &>/dev/null ; then
-    # read stdout from cava
-    cava -p $CONFIG_FILE | while read -r line; do
-    mpc_text=`mpc`
-    if echo $mpc_text | grep "playing" &>/dev/null ; then
-        line=`sed $dict <<< "$line"`
-        song=`echo $mpc_text | grep -oP "^.*(?=\[)" | sed -e 's/\&/&amp;/g'`
-        progress="$(($barsize*($(echo $mpc_text | grep -oP "\(\K\d*"))/100))"
-        status="<span font='14' color='#28b463'>󰐊</span>"
-        if [[ "$progress" -lt "$halfbar" ]]; then
-            echo "<span color='#28b463'>${line:0:$progress}</span>${line:$progress:$halfbar-$progress} $status $song ${line:$halfbar}"
-        else
-            echo "<span color='#28b463'>${line:0:$halfbar}</span> $status $song <span color='#28b463'>${line:$halfbar:$progress-$halfbar}</span>${line:$progress}"
-        fi
-    else
-        kill $(pgrep -f "cava -p $CONFIG_FILE") 2>/dev/null
+cava_pid=""
+idle_pid=""
+stop_cava() {
+    if [ -n "$cava_pid" ]; then
+        kill "$cava_pid" 2>/dev/null
+        exec {cava_fd}<&-
+        cava_pid=""
     fi
+}
+cleanup() {
+    stop_cava
+    [ -n "$idle_pid" ] && kill "$idle_pid" 2>/dev/null
+}
+trap cleanup EXIT
+trap exit TERM INT HUP PIPE
+
+# Sets state (playing|paused|stopped|off), percent and song from a single mpc call
+read_mpd() {
+    local out status
+    state=off percent=0 song=""
+    out=$(mpc 2>/dev/null) || return
+    state=stopped
+    # stopped: mpc only prints the options line
+    [[ $out == *$'\n'* ]] || return
+    song=${out%%$'\n'*}
+    status=${out#*$'\n'}
+    status=${status%%$'\n'*}
+    if [[ $status =~ ^\[(playing|paused)\].*\(([0-9]+)%\) ]]; then
+        state=${BASH_REMATCH[1]}
+        percent=${BASH_REMATCH[2]}
+    fi
+    # Pango markup escaping
+    song=${song//&/"&amp;"}
+    song=${song//</"&lt;"}
+    song=${song//>/"&gt;"}
+}
+
+# cava frame "0;3;7;..." -> bar characters, bash builtins only (runs once per frame)
+to_bars() {
+    local i
+    line=${frame//;/}
+    for i in "${!bars[@]}"; do
+        line=${line//$i/${bars[i]}}
+    done
+}
+
+render() {
+    if [ "$state" = paused ]; then
+        echo "$pause_icon $song"
+        return
+    fi
+    local progress=$((barsize * percent / 100))
+    if ((progress < halfbar)); then
+        echo "<span color='$green'>${line:0:progress}</span>${line:progress:halfbar-progress} $play_icon $song ${line:halfbar}"
+    else
+        echo "<span color='$green'>${line:0:halfbar}</span> $play_icon $song <span color='$green'>${line:halfbar:progress-halfbar}</span>${line:progress}"
+    fi
+}
+
+while true; do
+    read_mpd
+    case $state in
+    playing)
+        exec {cava_fd}< <(exec cava -p "$CONFIG_FILE" {lock_fd}>&- 2>/dev/null)
+        cava_pid=$!
+        last=$SECONDS
+        while [ "$state" = playing ] && read -r -u "$cava_fd" frame; do
+            if ((SECONDS != last)); then
+                read_mpd
+                last=$SECONDS
+            fi
+            if [ "$state" = playing ]; then
+                to_bars
+                render
+            fi
+        done
+        stop_cava
+        # cava stopped by itself: avoid a tight restart loop
+        [ "$state" = playing ] && sleep 1
+        ;;
+    paused | stopped)
+        if [ "$state" = paused ]; then render; else echo ""; fi
+        # in background + wait: a signal from waybar interrupts wait, not a foreground command
+        mpc idle player {lock_fd}>&- >/dev/null 2>&1 &
+        idle_pid=$!
+        wait "$idle_pid" || sleep 5
+        idle_pid=""
+        ;;
+    *)
+        echo ""
+        sleep 5
+        ;;
+    esac
 done
-else
-    echo ""
-fi
