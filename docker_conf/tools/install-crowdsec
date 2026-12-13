@@ -3,8 +3,8 @@ set -euo pipefail
 
 # Ensure script is run as root
 if [[ $EUID -ne 0 ]]; then
-   echo "Please run as root (e.g., sudo bash $0)"
-   exit 1
+	echo "Please run as root (e.g., sudo bash $0)"
+	exit 1
 fi
 
 echo "=== 1. Installing CrowdSec Repository & Packages ==="
@@ -26,18 +26,18 @@ cscli collections install crowdsecurity/postfix --force
 
 echo "=== 3. Granting CrowdSec Journald & Docker Access (if non-root user exists) ==="
 if id -u crowdsec >/dev/null 2>&1; then
-  for grp in systemd-journal adm docker; do
-    if getent group "$grp" >/dev/null 2>&1; then
-      usermod -aG "$grp" crowdsec
-    fi
-  done
+	for grp in systemd-journal adm docker; do
+		if getent group "$grp" >/dev/null 2>&1; then
+			usermod -aG "$grp" crowdsec
+		fi
+	done
 else
-  echo "CrowdSec runs as root; skipping group assignments."
+	echo "CrowdSec runs as root; skipping group assignments."
 fi
 
 rm -f /etc/crowdsec/acquis.d/docker.yaml
 
-cat <<'EOF' > /etc/crowdsec/acquis.d/dms.yaml
+cat <<'EOF' >/etc/crowdsec/acquis.d/dms.yaml
 source: journalctl
 journalctl_filter:
   - "CONTAINER_NAME=mail_server"
@@ -45,7 +45,7 @@ labels:
   type: syslog
 EOF
 
-cat <<'EOF' > /etc/crowdsec/acquis.d/gitea.yaml
+cat <<'EOF' >/etc/crowdsec/acquis.d/gitea.yaml
 source: journalctl
 journalctl_filter:
   - "CONTAINER_NAME=gitea"
@@ -53,7 +53,7 @@ labels:
   type: gitea
 EOF
 
-cat <<'EOF' > /etc/crowdsec/acquis.d/nginx.yaml
+cat <<'EOF' >/etc/crowdsec/acquis.d/nginx.yaml
 source: journalctl
 journalctl_filter:
   - "CONTAINER_NAME=nginx_certbot"
@@ -61,7 +61,7 @@ labels:
   type: nginx
 EOF
 
-cat <<'EOF' > /etc/crowdsec/acquis.d/vaultwarden.yaml
+cat <<'EOF' >/etc/crowdsec/acquis.d/vaultwarden.yaml
 source: journalctl
 journalctl_filter:
   - "CONTAINER_NAME=vaultwarden"
@@ -71,7 +71,7 @@ EOF
 
 echo "=== 4. Creating Trusted IP Whitelist ==="
 mkdir -p /etc/crowdsec/parsers/s02-enrich
-cat <<'EOF' > /etc/crowdsec/parsers/s02-enrich/my-whitelist.yaml
+cat <<'EOF' >/etc/crowdsec/parsers/s02-enrich/my-whitelist.yaml
 name: custom/my-whitelist
 description: "Whitelist trusted personal and VPN IPs"
 whitelist:
@@ -88,7 +88,7 @@ whitelist:
 EOF
 
 echo "=== 5. Configuring Aggressive 24h Escalating Ban Profile ==="
-cat <<'EOF' > /etc/crowdsec/profiles.yaml
+cat <<'EOF' >/etc/crowdsec/profiles.yaml
 name: default_ip_remediation
 filters:
  - Alert.Remediation == true && Alert.GetScope() == "Ip"
@@ -107,42 +107,29 @@ decisions:
 on_success: break
 EOF
 
-echo "=== 6. Tightening SSH & HTTP Brute-Force Thresholds ==="
-if [[ -f /etc/crowdsec/hub/scenarios/crowdsecurity/ssh-bf.yaml ]]; then
-    rm -f /etc/crowdsec/scenarios/ssh-bf.yaml
-    cp -L /etc/crowdsec/hub/scenarios/crowdsecurity/ssh-bf.yaml /etc/crowdsec/scenarios/ssh-bf.yaml
-    sed -i 's/^capacity: .*/capacity: 2/' /etc/crowdsec/scenarios/ssh-bf.yaml
-fi
-
-if [[ -f /etc/crowdsec/hub/scenarios/crowdsecurity/http-probing.yaml ]]; then
-    rm -f /etc/crowdsec/scenarios/http-probing.yaml
-    cp -L /etc/crowdsec/hub/scenarios/crowdsecurity/http-probing.yaml /etc/crowdsec/scenarios/http-probing.yaml
-    sed -i 's/^capacity: .*/capacity: 5/' /etc/crowdsec/scenarios/http-probing.yaml
-fi
-
-echo "=== 7. Bouncer: Filtering Docker Published Ports (forward hook) ==="
+echo "=== 6. Bouncer: Filtering Docker Published Ports (forward hook) ==="
 # Traffic to ports published by Docker (mail_server, gitea ssh...) is DNATed and goes
 # through the forward hook, never input: without it, banned IPs still reach the containers.
 BOUNCER_CONF=/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
 if [[ -f "$BOUNCER_CONF" ]]; then
-    # Drop any existing nftables_hooks list, then set input + forward
-    awk '/^nftables_hooks:/ { skip = 1; next } skip && /^[[:space:]]*-/ { next } { skip = 0; print }' \
-        "$BOUNCER_CONF" >"$BOUNCER_CONF.tmp"
-    printf 'nftables_hooks:\n  - input\n  - forward\n' >>"$BOUNCER_CONF.tmp"
-    cat "$BOUNCER_CONF.tmp" >"$BOUNCER_CONF" && rm -f "$BOUNCER_CONF.tmp"
+	# Drop any existing nftables_hooks list, then set input + forward
+	awk '/^nftables_hooks:/ { skip = 1; next } skip && /^[[:space:]]*-/ { next } { skip = 0; print }' \
+		"$BOUNCER_CONF" >"$BOUNCER_CONF.tmp"
+	printf 'nftables_hooks:\n  - input\n  - forward\n' >>"$BOUNCER_CONF.tmp"
+	cat "$BOUNCER_CONF.tmp" >"$BOUNCER_CONF" && rm -f "$BOUNCER_CONF.tmp"
 else
-    echo "$BOUNCER_CONF not found, forward hook not set."
+	echo "$BOUNCER_CONF not found, forward hook not set."
 fi
 
-echo "=== 8. Bouncer: Registering API Key ==="
+echo "=== 7. Bouncer: Registering API Key ==="
 # The package registers the bouncer only once, at install time: if that registration is
 # missing from the database, the bouncer exits with "API error: access forbidden".
 # Registering a fresh key on every run keeps the config and the database in step.
 if [[ -f "$BOUNCER_CONF" ]]; then
-    cscli bouncers delete cs-firewall-bouncer >/dev/null 2>&1 || true
-    BOUNCER_KEY="$(cscli bouncers add cs-firewall-bouncer -o raw)"
-    sed -i "s|^api_key:.*|api_key: ${BOUNCER_KEY}|" "$BOUNCER_CONF"
-    unset BOUNCER_KEY
+	cscli bouncers delete cs-firewall-bouncer >/dev/null 2>&1 || true
+	BOUNCER_KEY="$(cscli bouncers add cs-firewall-bouncer -o raw)"
+	sed -i "s|^api_key:.*|api_key: ${BOUNCER_KEY}|" "$BOUNCER_CONF"
+	unset BOUNCER_KEY
 fi
 
 echo "=== 9. Restarting Services & Verifying ==="
@@ -157,4 +144,3 @@ cscli bouncers list
 cscli metrics
 echo "Bouncer chains (expect input and forward hooks):"
 nft list ruleset | grep -E "chain crowdsec|hook (input|forward)" || true
-
