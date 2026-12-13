@@ -5,20 +5,18 @@ DISABLE_LS_COLORS=false
 DISABLE_AUTO_TITLE=false
 COMPLETION_WAITING_DOTS=true
 
-export PATH="/usr/sbin:/sbin:$HOME/.cargo/bin/:$PATH"
+typeset -U path PATH # no duplicates
+export PATH="$HOME/.local/bin:/usr/sbin:/sbin:$HOME/.cargo/bin:$PATH"
 export LC_ALL=C.UTF-8
 
 zstyle ':completion:*' menu select
-compctl -/ cd # type a directory's name to cd to it.
 eval $(dircolors -b)
 
 
-autoload -U promptinit
-promptinit
 autoload -U colors # add some color
 
 setopt autopushd pushdminus pushdsilent pushdtohome
-setopt autocd
+setopt autocd # type a directory's name to cd to it.
 setopt cdablevars
 setopt interactivecomments
 setopt nobanghist
@@ -35,18 +33,19 @@ setopt HIST_REDUCE_BLANKS
 setopt HIST_IGNORE_SPACE
 setopt SHARE_HISTORY
 setopt HIST_IGNORE_ALL_DUPS
-HISTSIZE=1000
-SAVEHIST=1000
+HISTSIZE=50000
+SAVEHIST=50000
 HISTFILE=$HOME/.zsh_history
 
 # vars used later on by zsh
 export EDITOR="vim"
 export BROWSER=firefox
-export TERM=xterm-256color
-export ZSH_COMPDUMP=$ZSH/cache/.zcompdump-$HOST
+# fallback if the terminal is unknown on this machine
+infocmp "$TERM" &>/dev/null || export TERM=xterm-256color
 
 # ohmyzsh !
 export ZSH=$HOME/.oh-my-zsh
+export ZSH_COMPDUMP=$ZSH/cache/.zcompdump-$HOST # needs $ZSH
 
 if [ -f $ZSH/custom/themes/custom.zsh-theme ]; then
     ZSH_THEME="custom"
@@ -54,7 +53,7 @@ else
     ZSH_THEME="avit"
 fi
 
-plugins=(git docker sudo systemd lxd archlinux cp dirhistory rsync extract rust screen dnf yum colored-man-pages archlinux)
+plugins=(git docker sudo systemd lxd archlinux cp dirhistory rsync extract rust screen dnf yum colored-man-pages)
 source $ZSH/oh-my-zsh.sh
 # systemd plug -> sc-cmd
 # sudo plug -> ESC * 2
@@ -105,12 +104,12 @@ alias -s avi=vlc
 alias -s mp3=vlc
 alias -s sxw=soffice
 alias -s doc=soffice
-alias -s gz=tar xzf
-alias -s bz2=tar xjf
+alias -s gz=extract
+alias -s bz2=extract
 alias -s java=$EDITOR
 alias -s txt=$EDITOR
 alias -s PKGBUILD=$EDITOR
-alias -s jar=java -jar
+alias -s jar='java -jar'
 alias -s pdf=$BROWSER
 alias -s py='py'
 
@@ -142,10 +141,9 @@ alias brid='sudo systemctl hybrid'
 alias down='sudo poweroff'
 alias boot='sudo reboot'
 alias lsblk='lsblk -o name,mountpoint,fstype,label,size,fsavail,fsused,fsuse%,rota,uuid'
-alias lgt='pkill KILL -U'
+alias lgt='pkill -KILL -U'
 alias py='python3'
 alias py3='python3'
-alias py2='python2'
 alias pl='perl -d -e 1'
 alias jar='java -jar'
 alias am='alsamixer'
@@ -156,6 +154,7 @@ alias viewtar='tar -tf'
 alias myip='echo `curl -s ipinfo.io/ip`'
 alias opened_ports='sudo ss -tulpn'
 alias ip='ip -c'
+alias ssh='TERM=xterm-256color ssh' # remote hosts may not know the local terminal
 alias yolo='git commit -m "$(curl -s https://whatthecommit.com/index.txt)"'
 alias lazypush='git add --all && yolo && git push'
 alias gitsubinit='git submodule update --init --remote --recursive'
@@ -164,6 +163,7 @@ alias swayexport='export SWAYSOCK=$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$(pgrep -x 
 
 ## Packages managers
 
+if (( $+commands[dpkg] )); then
 # dpkg
 alias dbi='sudo dpkg -i'
 alias dbr='sudo dpkg -r'
@@ -181,6 +181,7 @@ alias apsearch='apt-cache search'
 alias aps='apt search'
 alias apse='apt-cache search -t experimental'
 alias apshow='apt-cache showpkg'
+fi
 
 # pacman
 # missing aliases from archlinux plugin
@@ -189,6 +190,7 @@ alias pacinfo='pacman -Qi'
 alias pacremoteinfo='pacman -Si'
 
 # pikaur / aur
+if (( $+commands[pikaur] )); then
 alias auri='pikaur -S --noedit'
 alias aurr='pikaur -Rsu'
 alias auru='pikaur -Syu --noedit'
@@ -198,6 +200,7 @@ alias aurl='echo "---- Native Packages ----" && pikaur -Qen && echo "---- Aur Pa
 alias aurls='pikaur -Qi | awk "/^Name/{name=\$3} /^Installed Size/{print \$4\$5, name}" | sort -h'
 # Clean cache + orphan/unneeded packages
 alias aurc='pikaur -Sccd --noconfirm ; pikaur -Qtdq | pikaur -Rns --noconfirm - 2>/dev/null ;:'
+fi
 
 # docker
 alias dps='docker ps --format "table {{.Names}}\t{{.Status}}"'
@@ -225,13 +228,13 @@ function sanitize() { chmod -R u=rwX,g=rX,o= "$@"; }
 
 # Mount utilities
 function mnt() {
-    mkdir -p $2
-    sudo mount $1 $2
+    mkdir -p "$2"
+    sudo mount "$1" "$2"
 }
 
 function mountntfs() {
-    mkdir -p $2
-    sudo mount -t ntfs -o uid=$UID,umask=22 $1 $2
+    mkdir -p "$2"
+    sudo mount -t ntfs -o uid=$UID,umask=22 "$1" "$2"
 }
 
 # Gpg utilities
@@ -240,7 +243,7 @@ function crypt() { gpg -co "${1}.gpg" "$1"; }
 function decrypt() {
     SUFFIX=".gpg"
     NEW_FILE=${1%$SUFFIX}
-    gpg -do ${NEW_FILE} $1
+    gpg -do "${NEW_FILE}" "$1"
 }
 
 # Git global config
@@ -253,7 +256,7 @@ function gitautoconfig() {
 }
 
 # Archive functions
-function maketar() { tar cvzf $1.tgz $*; }
+function maketar() { tar cvzf "$1.tgz" "$@"; }
 
 function makezip() { zip -r "${1%%/}.zip" "$1"; }
 function make7z() { 7z a -t7z -m0=lzma2 "$1.7z" "$@"; }
