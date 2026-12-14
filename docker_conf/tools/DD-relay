@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 #systemd unit on boot + fail to notif + need online
+# Environment: dist_domain (root ssh), local_path (mount point on the VPS),
+# user, port, key_path, dist_path (sshfs back to this host)
 
 ALLOWLIST_RENEW=86400 # seconds, the CrowdSec exception lasts 2 days
 
@@ -35,12 +37,29 @@ renew_allowlist() {
 		cscli allowlists add admin "$ip" -e 2d -d DD-relay'
 }
 
+check_dist() {
+	# Checks the mount itself, not a web page: filebrowser answers the same with or without it.
+	# 0 = mounted, readable and seen by the containers using it / 255 = VPS unreachable (ssh)
+	# shellcheck disable=SC2154 # environment
+	dist_ssh "bash -s '$local_path'" <<'EOF'
+dev=$(timeout -k 5 20 findmnt -n -o MAJ:MIN -t fuse.sshfs "$1" | tail -n 1 | tr -d ' ')
+[ -n "$dev" ] || { echo "$1 not mounted"; exit 1; }
+timeout -k 5 20 ls "$1" >/dev/null 2>&1 || { echo "$1 not readable"; exit 2; }
+# A container started before the mount keeps the old (empty or dead) folder
+for c in $(docker ps -q -f volume="$1"); do
+	grep -q " $dev " "/proc/$(docker inspect -f '{{.State.Pid}}' "$c")/mountinfo" ||
+		{ echo "$1 not seen by $(docker inspect -f '{{.Name}}' "$c")"; exit 3; }
+done
+EOF
+}
+
 mount_dist() {
 	# The old mount may hang after an IP change: dropped first, and ServerAlive ends a dead
-	# one in 45s. Only nginx uses the folder: restarted to see the new mount.
+	# one in 45s. Containers using the folder (filebrowser...) are restarted to see the new one.
 	# shellcheck disable=SC2154 # environment
 	dist_ssh "fusermount3 -uz $local_path 2>/dev/null
-		sshfs -p $port -o IdentityFile=$key_path -o follow_symlinks,allow_other,default_permissions,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,ServerAliveInterval=15,ServerAliveCountMax=3 $user@$public_IP:$dist_path $local_path && docker restart nginx_certbot"
+		sshfs -p $port -o IdentityFile=$key_path -o follow_symlinks,allow_other,default_permissions,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,ServerAliveInterval=15,ServerAliveCountMax=3 $user@$public_IP:$dist_path $local_path &&
+			docker ps -q -f volume=$local_path | xargs -r docker restart"
 }
 
 e=0
@@ -58,17 +77,17 @@ while [ $e -lt 3 ]; do
 		fi
 	fi
 
-	# shellcheck disable=SC2154 # environment
-	if curl -s -m 30 -o /dev/null -L "https://$address_to_check" && ! curl -s -m 30 --user "$user:$pass" -L "https://$address_to_check_with_folder_path" --head | grep "HTTP/2 200" >/dev/null; then
+	check_dist
+	case $? in
+	0 | 255) e=0 ;; # fine, or VPS unreachable: nothing to do from here
+	*)
 		killall -I sftp-server 2>/dev/null
-
-		echo "Connection missing, starting sshfs"
+		echo "Starting sshfs"
 		if [ -z "$public_IP" ] || ! mount_dist; then
 			e=$((e + 1))
 		fi
-	else
-		e=0
-	fi
+		;;
+	esac
 	sleep 10m
 done
 echo "Too many errors, exiting"
