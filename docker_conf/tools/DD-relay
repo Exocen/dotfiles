@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 #systemd unit on boot + fail to notif + need online
 
+ALLOWLIST_RENEW=86400 # seconds, the CrowdSec exception lasts 2 days
+
 cleanup() {
 	echo "Received SIGTERM. Performing cleanup..."
 	killall -I sftp-server
@@ -10,20 +12,60 @@ cleanup() {
 
 trap cleanup SIGTERM
 
+get_public_ip() {
+	# Checked: it ends up in a command run on the VPS
+	local ip
+	ip=$(curl -4 -s -m 15 ipinfo.io/ip)
+	[[ $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && echo "$ip"
+}
+
+dist_ssh() {
+	# shellcheck disable=SC2086,SC2154 # dist_domain (environment) may hold ssh options
+	ssh $dist_domain -o "StrictHostKeyChecking no" -o ConnectTimeout=15 "$1"
+}
+
+renew_allowlist() {
+	# Dynamic IP: CrowdSec must not ban this address (as seen by the VPS), old ones expire.
+	# Same list as tools/install-crowdsec
+	# shellcheck disable=SC2016 # expanded on the VPS
+	dist_ssh 'command -v cscli >/dev/null || exit 0
+		ip=${SSH_CONNECTION%% *}
+		cscli allowlists create admin -d "Admin dynamic IP" >/dev/null 2>&1
+		cscli allowlists remove admin "$ip" >/dev/null 2>&1
+		cscli allowlists add admin "$ip" -e 2d -d DD-relay'
+}
+
+mount_dist() {
+	# The old mount may hang after an IP change: dropped first, and ServerAlive ends a dead
+	# one in 45s. Only nginx uses the folder: restarted to see the new mount.
+	# shellcheck disable=SC2154 # environment
+	dist_ssh "fusermount3 -uz $local_path 2>/dev/null
+		sshfs -p $port -o IdentityFile=$key_path -o follow_symlinks,allow_other,default_permissions,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,ServerAliveInterval=15,ServerAliveCountMax=3 $user@$public_IP:$dist_path $local_path && docker restart nginx_certbot"
+}
+
 e=0
-while [ $e -lt 3 ]
-do
-    if curl -s -o /dev/null -L "https://$address_to_check" && ! curl -s --user "$user:$pass" -L "https://$address_to_check_with_folder_path" --head | grep "HTTP/2 200" > /dev/null; then
+allowed_IP=""
+allowed_at=0
+while [ $e -lt 3 ]; do
+	public_IP=$(get_public_ip)
+
+	if [ -n "$public_IP" ] && { [ "$public_IP" != "$allowed_IP" ] || [ $((SECONDS - allowed_at)) -ge $ALLOWLIST_RENEW ]; }; then
+		if renew_allowlist; then
+			allowed_IP=$public_IP
+			allowed_at=$SECONDS
+		else
+			echo "CrowdSec exception not renewed, next try in 10m"
+		fi
+	fi
+
+	# shellcheck disable=SC2154 # environment
+	if curl -s -m 30 -o /dev/null -L "https://$address_to_check" && ! curl -s -m 30 --user "$user:$pass" -L "https://$address_to_check_with_folder_path" --head | grep "HTTP/2 200" >/dev/null; then
 		killall -I sftp-server 2>/dev/null
 
 		echo "Connection missing, starting sshfs"
-		public_IP=$(curl -s ipinfo.io/ip)
-
-		ssh $dist_domain -o "StrictHostKeyChecking no" "sshfs -p $port -o IdentityFile=$key_path -o follow_symlinks,allow_other,default_permissions,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null $user@$public_IP:$dist_path $local_path && systemctl restart docker-manager"
-		if [ $? -ne 0 ]; then
-			e=$(( $e+1 ))
+		if [ -z "$public_IP" ] || ! mount_dist; then
+			e=$((e + 1))
 		fi
-
 	else
 		e=0
 	fi
