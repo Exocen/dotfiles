@@ -221,7 +221,8 @@ services:
       - user_network
 
   # Multiplayer game, behind nginx_certbot (game.DOMAIN). The image is built
-  # and pushed by the repo's CI to Gitea's registry; `update` pulls it.
+  # and pushed by the repo's CI to Gitea's registry; docker-manager pulls it once gitea
+  # is up if missing, `update` pulls the new versions.
   # Private package: `docker login git.DOMAIN` once, as root (see vps-conf).
   ma_game:
     <<: *common

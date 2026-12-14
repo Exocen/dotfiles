@@ -6,6 +6,9 @@ LOCKFILE="/var/run/$(basename "$0").lock"
 SWEEP_INTERVAL=900 # seconds, full check catching what produced no event
 DIE_GRACE=60       # seconds, lets the restart policy act before checking a dead container
 MAX_FAIL_SCORE=3
+RETRY_DELAY=60   # seconds, first retry of the deferred services after the start
+HEALTHY_DELAY=5  # seconds, retry after a container turned healthy
+PULL_TIMEOUT=120 # seconds, keep it below TimeoutStopSec: a pull delays the stop
 LOCAL_DIR=$(dirname "$(readlink -f "$0")")
 DOCKER_CONF_DIR=$(readlink -f "$LOCAL_DIR/../..")
 COMPOSE_FILE="$DOCKER_CONF_DIR/compose.yaml"
@@ -18,6 +21,7 @@ EVENTS_FD=""
 EVENTS_PID=""
 
 declare -A CONTAINERS_FAIL
+declare -A DEFERRED # optional services waiting for their image -> 1 once reported
 
 compose() {
 	"${COMPOSE_CMD[@]}" -f "$COMPOSE_FILE" "$@"
@@ -67,7 +71,7 @@ send_mail() {
 
 run_hook() {
 	# $1 service / $2 hook (pre-start|post-start), a failing pre-start skips the service:
-	# exit 2 = optional service not startable yet (no longer monitored), else a failure
+	# exit 2 = optional service not startable yet (see retry_deferred), else a failure
 	local hook="$DOCKER_CONF_DIR/$1/$2.sh"
 	[ -x "$hook" ] || return 0
 	(cd "$DOCKER_CONF_DIR/$1" && "$hook")
@@ -131,13 +135,37 @@ start_events() {
 	EVENTS_PID=$!
 }
 
+retry_deferred() {
+	# Optional services skipped at start (pre-start exit 2): their registry may be one of
+	# our own containers (gitea behind nginx). Only their image is pulled, the other
+	# services are left untouched; once started they are monitored like the others.
+	local cont
+	for cont in "${!DEFERRED[@]}"; do
+		if ! run_hook "$cont" pre-start &>/dev/null; then
+			timeout "$PULL_TIMEOUT" "${COMPOSE_CMD[@]}" -f "$COMPOSE_FILE" pull --quiet "$cont" &>/dev/null
+			if ! run_hook "$cont" pre-start &>/dev/null; then
+				[ "${DEFERRED[$cont]}" -eq 0 ] && echo "$cont still not startable, retrying in the background."
+				DEFERRED[$cont]=1
+				continue
+			fi
+		fi
+		compose up -d --no-deps "$cont" || continue
+		run_hook "$cont" post-start
+		unset "DEFERRED[$cont]"
+		CONTAINERS_FAIL[$cont]=0
+		echo "$cont available, started."
+	done
+}
+
 check_loop() {
 	local name action now cont next_sweep=$((SECONDS + SWEEP_INTERVAL))
-	local -A pending # container -> time of its check
+	local retry_at=$((SECONDS + RETRY_DELAY)) # 0 = none planned
+	local -A pending                          # container -> time of its check
 	start_events
 	while true; do
 		# short timeout: pending checks, sweep and SIGTERM are handled within 10s
 		if read -r -t 10 -u "$EVENTS_FD" name action; then
+			[ "$action" = "health_status: healthy" ] && retry_at=$((SECONDS + HEALTHY_DELAY))
 			if [ -n "${CONTAINERS_FAIL[$name]+x}" ]; then
 				case $action in
 				die) pending[$name]=$((SECONDS + DIE_GRACE)) ;;
@@ -163,6 +191,11 @@ check_loop() {
 				check_container "$cont"
 			done
 			next_sweep=$((now + SWEEP_INTERVAL))
+			retry_at=$now
+		fi
+		if [ "$retry_at" -gt 0 ] && [ "$now" -ge "$retry_at" ]; then
+			retry_at=0
+			retry_deferred
 		fi
 	done
 }
@@ -185,8 +218,9 @@ docker_start() {
 		case $rc in
 		0) ready+=("$cont") ;;
 		2)
-			echo "$cont not startable yet (optional), skipped."
+			echo "$cont not startable yet (optional), deferred."
 			unset "CONTAINERS_FAIL[$cont]"
+			DEFERRED[$cont]=0
 			;;
 		*) echo "$cont pre-start failed ($rc), skipped." ;;
 		esac
