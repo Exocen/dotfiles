@@ -1,9 +1,25 @@
 #!/usr/bin/env bash
 #systemd unit on boot + fail to notif + need online
-# Environment: dist_domain (root ssh), local_path (mount point on the VPS),
-# user, port, key_path, dist_path (sshfs back to this host)
+
+# ---- Values to replace (a variable set in the systemd unit takes precedence) ----
+# VPS
+dist_domain="${dist_domain:-CHANGE_ME}"  # ssh access as root, e.g. root@domain.com or "root@domain.com -p 42"
+local_path="${local_path:-/nginx_local}" # mount point on the VPS
+# This host, as reached from the VPS
+user="${user:-CHANGE_ME}"           # ssh user owning the shared folder
+port="${port:-22}"                  # ssh port open on this host
+dist_path="${dist_path:-CHANGE_ME}" # shared folder, as seen by this user
+key_path="${key_path:-CHANGE_ME}"   # private key file, on the VPS
+# ---------------------------------------------------------------------------------
 
 ALLOWLIST_RENEW=86400 # seconds, the CrowdSec exception lasts 2 days
+
+for var in dist_domain user dist_path key_path; do
+	if [ "${!var}" = "CHANGE_ME" ]; then
+		echo "$var not set: edit the top of $0 or set it in the systemd unit, exiting."
+		exit 1
+	fi
+done
 
 cleanup() {
 	echo "Received SIGTERM. Performing cleanup..."
@@ -22,7 +38,7 @@ get_public_ip() {
 }
 
 dist_ssh() {
-	# shellcheck disable=SC2086,SC2154 # dist_domain (environment) may hold ssh options
+	# shellcheck disable=SC2086 # dist_domain may hold ssh options
 	ssh $dist_domain -o "StrictHostKeyChecking no" -o ConnectTimeout=15 "$1"
 }
 
@@ -40,7 +56,6 @@ renew_allowlist() {
 check_dist() {
 	# Checks the mount itself, not a web page: filebrowser answers the same with or without it.
 	# 0 = mounted, readable and seen by the containers using it / 255 = VPS unreachable (ssh)
-	# shellcheck disable=SC2154 # environment
 	dist_ssh "bash -s '$local_path'" <<'EOF'
 dev=$(timeout -k 5 20 findmnt -n -o MAJ:MIN -t fuse.sshfs "$1" | tail -n 1 | tr -d ' ')
 [ -n "$dev" ] || { echo "$1 not mounted"; exit 1; }
@@ -56,7 +71,6 @@ EOF
 mount_dist() {
 	# The old mount may hang after an IP change: dropped first, and ServerAlive ends a dead
 	# one in 45s. Containers using the folder (filebrowser...) are restarted to see the new one.
-	# shellcheck disable=SC2154 # environment
 	dist_ssh "fusermount3 -uz $local_path 2>/dev/null
 		sshfs -p $port -o IdentityFile=$key_path -o follow_symlinks,allow_other,default_permissions,StrictHostKeyChecking=no,UserKnownHostsFile=/dev/null,ServerAliveInterval=15,ServerAliveCountMax=3 $user@$public_IP:$dist_path $local_path &&
 			docker ps -q -f volume=$local_path | xargs -r docker restart"
