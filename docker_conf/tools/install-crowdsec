@@ -50,7 +50,7 @@ source: journalctl
 journalctl_filter:
   - "CONTAINER_NAME=gitea"
 labels:
-  type: gitea
+  type: syslog
 EOF
 
 cat <<'EOF' >/etc/crowdsec/acquis.d/nginx.yaml
@@ -67,6 +67,28 @@ journalctl_filter:
   - "CONTAINER_NAME=vaultwarden"
 labels:
   type: syslog
+EOF
+
+# Journald names every line after the container, so the hub parsers (which filter on
+# "postfix/smtpd", "dovecot", "sshd") skip them. These two run first (00- prefix) and
+# restore the real program name.
+mkdir -p /etc/crowdsec/parsers/s01-parse
+cat <<'EOF' >/etc/crowdsec/parsers/s01-parse/00-docker-mail.yaml
+name: custom/docker-mail
+description: "Unwrap the docker-mailserver log header"
+filter: "evt.Parsed.program == 'mail_server'"
+grok:
+  pattern: '^%{TIMESTAMP_ISO8601:inner_ts} %{NOTSPACE:inner_host} %{DATA:program}(\[%{POSINT:inner_pid}\])?: %{GREEDYDATA:message}$'
+  apply_on: message
+EOF
+
+cat <<'EOF' >/etc/crowdsec/parsers/s01-parse/00-docker-gitea-ssh.yaml
+name: custom/docker-gitea-ssh
+description: "Handle the gitea container OpenSSH logs as sshd"
+filter: "evt.Parsed.program == 'gitea' && evt.Parsed.message matches '^(Invalid user|Failed|Connection (closed|reset) by|Disconnected from) .* port [0-9]+'"
+statics:
+  - parsed: program
+    value: sshd
 EOF
 
 echo "=== 4. Creating Trusted IP Whitelist ==="
@@ -130,6 +152,19 @@ if [[ -f "$BOUNCER_CONF" ]]; then
 	BOUNCER_KEY="$(cscli bouncers add cs-firewall-bouncer -o raw)"
 	sed -i "s|^api_key:.*|api_key: ${BOUNCER_KEY}|" "$BOUNCER_CONF"
 	unset BOUNCER_KEY
+fi
+
+echo "=== 8. Temporary Exception for the Admin IP ==="
+# Dynamic IP: allowed for 7 days only, renewed on every run. Defaults to the SSH client
+# address; sudo drops SSH_CONNECTION, so pass it if needed: sudo TRUSTED_IP=x.x.x.x $0
+TRUSTED_IP="${TRUSTED_IP:-${SSH_CONNECTION:-}}"
+TRUSTED_IP="${TRUSTED_IP%% *}"
+if [[ -n "$TRUSTED_IP" ]]; then
+	cscli allowlists create admin -d "Admin dynamic IP" >/dev/null 2>&1 || true
+	cscli allowlists remove admin "$TRUSTED_IP" >/dev/null 2>&1 || true
+	cscli allowlists add admin "$TRUSTED_IP" -e 7d -d "install-crowdsec"
+else
+	echo "No SSH client IP found, no exception added (set TRUSTED_IP)."
 fi
 
 echo "=== 9. Restarting Services & Verifying ==="

@@ -1,0 +1,256 @@
+# Config dir
+set $CONFIG "$HOME/.config/sway"
+
+# Outputs
+set $OUTPUT1 "DP-1"
+set $OUTPUT2 "DP-2"
+
+# Workspaces allocation
+workspace 1 output $OUTPUT1
+workspace 2 output $OUTPUT1
+workspace 3 output $OUTPUT1
+workspace 4 output $OUTPUT1
+workspace 5 output $OUTPUT1
+workspace 6 output $OUTPUT2
+workspace 7 output $OUTPUT2
+workspace 8 output $OUTPUT2
+workspace 9 output $OUTPUT2
+workspace 10 output $OUTPUT2
+
+# App assignment (use swaymsg -t get_tree)
+assign [app_id="org.mozilla.Thunderbird"] 7
+assign [app_id="discord"] 8
+assign [instance="steamwebhelper"] 9
+assign [class="steam"] 5
+assign [title="Steam"] 5
+
+# Monitor assignment
+output $OUTPUT1 pos 0 0
+# output $OUTPUT2 pos 2560 0
+exec swaymsg "focus output $OUTPUT1"
+
+# Background
+# output * bg #202020 solid_color
+# output * bg "$HOME/bg.jpg" fill
+
+# NO Background
+swaybg_command -
+
+# Sway Cheat Sheet
+exec "$CONFIG/sway-tuto"
+
+# Hide cursor
+seat seat0 hide_cursor 15000
+
+# Right_Ctrl + Right_Shift to switch keyboards
+input "type:keyboard" {
+    xkb_numlock enabled
+    xkb_layout us,us
+        xkb_variant ,intl
+        xkb_options grp:rctrl_rshift_toggle
+}
+
+# Focus mouse
+focus_follows_mouse no
+
+# Font
+font pango:monospace 8
+
+# Bindings (use wev to get key names)
+set $mod Mod4
+
+# Use Mouse+$mod to drag floating windows to their wanted position
+floating_modifier $mod
+
+# Start a terminal
+set $TERMINAL "ghostty"
+bindsym $mod+Return exec "$CONFIG/app-launcher $TERMINAL"
+
+# Bluetooth devices
+bindsym $mod+b exec "$CONFIG/bluetooth-connect"
+
+# Clipboard manager
+bindsym pause exec killall rofi 2>/dev/null || cliphist -db-path="$XDG_RUNTIME_DIR/cliphist/db" list | rofi -dmenu -i -p "Clipboard" | cliphist -db-path="$XDG_RUNTIME_DIR/cliphist/db" decode | wl-copy
+bindsym $mod+pause exec cliphist -db-path="$XDG_RUNTIME_DIR/cliphist/db" wipe && notify-send "Clipboard" "Board cleaned"
+
+# Internet browser
+bindsym $mod+g exec "$CONFIG/app-launcher firefox"
+bindsym $mod+Shift+g exec firefox -private-window
+
+# File Browser
+bindsym $mod+t exec "$CONFIG/app-launcher thunar"
+
+# Apps
+bindsym $mod+F9 exec "$CONFIG/app-launcher steam"
+bindsym $mod+F8 exec "$CONFIG/app-launcher discord"
+bindsym $mod+F7 exec "$CONFIG/app-launcher thunderbird"
+
+# Sway Cheat Sheet
+bindsym $mod+slash exec "$CONFIG/sway-tuto info"
+bindsym $mod+question exec "$CONFIG/sway-tuto info"
+
+# Swap container between 2 monitors
+bindsym $mod+grave exec "$CONFIG/swap-workspace"
+
+# Status notification
+bindsym $mod+period exec notify-send -t 5000 -r 2 "$(stat=`mpc status | head -n -1` ; date=`date +"%F %T"` ; [ ! -z "$stat" ] && echo -e "$stat\\n$date\\n`pacman -Qu`" || echo -e "$date\\n`pacman -Qu`")"
+
+# Capture a screenshot
+bindsym Print exec "$CONFIG/sway-screenshot picture"
+# Capture a video
+bindsym $mod+Print exec "$CONFIG/sway-screenshot video"
+
+# Rotate Screen
+bindsym $mod+Shift+m exec swaymsg output $(swaymsg -t get_outputs -p | grep "(focused)" | cut -d " " -f 2) transform 90 clockwise
+
+# Kill focused window
+bindsym $mod+Shift+A kill
+
+# Kill focused window
+bindsym $mod+Shift+U exec notify-send -t 5000 -r 3 "Running Pacman upgrade" && sudo pacman -Syu --noconfirm && notify-send -t 5000 -r 2 -u low "Pacman upgrade succeded"
+
+# App launcher
+# combi mode: select a specific mode with !r (run), !d (drun), !w (windows)
+bindsym $mod+d exec "rofi -show combi"
+
+# Power control
+bindsym --no-repeat --release ctrl+Escape+p exec "systemctl poweroff"
+bindsym --no-repeat --release ctrl+Escape+s exec "systemctl sleep"
+bindsym --no-repeat --release ctrl+Escape+r exec "systemctl soft-reboot"
+bindsym --no-repeat --release ctrl+Shift+Escape exec "systemctl reboot"
+
+# Mpd control
+bindsym $mod+F1 exec mpc toggle -q
+bindsym $mod+F2 exec mpc prev -q
+bindsym $mod+F3 exec mpc next -q
+bindsym $mod+F4 exec mpc | grep '\[' &>/dev/null && mpc stop -q || mpc play -q
+
+bindsym XF86AudioPlay exec mpc toggle -q
+bindsym XF86AudioPrev exec mpc prev -q
+bindsym XF86AudioNext exec mpc next -q
+bindsym XF86AudioStop exec mpc stop -q
+
+# Volume control
+bindsym XF86AudioLowerVolume exec "$CONFIG/volume-ctrl DOWN"
+bindsym XF86AudioMute        exec "$CONFIG/volume-ctrl MUTE"
+bindsym XF86AudioRaiseVolume exec "$CONFIG/volume-ctrl UP"
+bindsym $mod+F5              exec "$CONFIG/volume-ctrl MUTE"
+
+# Screen brightness controls
+bindsym XF86MonBrightnessUp   exec "$CONFIG/light-ctrl UP"
+bindsym XF86MonBrightnessDown exec "$CONFIG/light-ctrl DOWN"
+
+# Change focus
+bindsym $mod+Left focus left
+bindsym $mod+Down focus down
+bindsym $mod+Up focus up
+bindsym $mod+Right focus right
+
+# Move focused window
+bindsym $mod+Shift+Left move left
+bindsym $mod+Shift+Down move down
+bindsym $mod+Shift+Up move up
+bindsym $mod+Shift+Right move right
+
+# split in horizontal orientation
+bindsym $mod+h split h
+# split in vertical orientation
+bindsym $mod+v split v
+
+# enter fullscreen mode for the focused container
+bindsym $mod+f fullscreen
+
+# change container layout (stacked, tabbed, toggle split)
+bindsym $mod+s layout stacking
+bindsym $mod+z layout tabbed
+bindsym $mod+e layout toggle split
+
+# toggle tiling / floating
+bindsym $mod+Shift+space floating toggle
+
+# change focus between tiling / floating windows
+bindsym $mod+space focus mode_toggle
+
+# focus the parent container
+bindsym $mod+p focus parent
+
+# focus the child container
+bindsym $mod+c focus child
+
+# switch to workspace
+bindsym $mod+1 workspace 1
+bindsym $mod+2 workspace 2
+bindsym $mod+3 workspace 3
+bindsym $mod+4 workspace 4
+bindsym $mod+5 workspace 5
+bindsym $mod+6 workspace 6
+bindsym $mod+7 workspace 7
+bindsym $mod+8 workspace 8
+bindsym $mod+9 workspace 9
+bindsym $mod+0 workspace 10
+
+# move focused container to workspace
+bindsym $mod+Shift+1 move container to workspace 1
+bindsym $mod+Shift+2 move container to workspace 2
+bindsym $mod+Shift+3 move container to workspace 3
+bindsym $mod+Shift+4 move container to workspace 4
+bindsym $mod+Shift+5 move container to workspace 5
+bindsym $mod+Shift+6 move container to workspace 6
+bindsym $mod+Shift+7 move container to workspace 7
+bindsym $mod+Shift+8 move container to workspace 8
+bindsym $mod+Shift+9 move container to workspace 9
+bindsym $mod+Shift+0 move container to workspace 10
+
+# move next or previous
+bindsym $mod+ctrl+Left workspace prev
+bindsym $mod+ctrl+Right workspace next
+
+# reload the configuration file
+bindsym $mod+Shift+r reload
+
+# windows borders and titlebar
+default_border none
+default_floating_border none
+titlebar_padding 1
+titlebar_border_thickness 0
+for_window [class=".*"] border pixel 1
+
+# windows colors
+client.focused  #1e522c #0d3d1a #ffffff #1e522c #3d6648
+# resize window (you can also use the mouse for that)
+mode "resize" {
+    bindsym j resize shrink width 5 px or 5 ppt
+        bindsym k resize grow height 5 px or 5 ppt
+        bindsym l resize shrink height 5 px or 5 ppt
+        bindsym m resize grow width 5 px or 5 ppt
+
+        bindsym Left resize shrink width 5 px or 5 ppt
+        bindsym Down resize grow height 5 px or 5 ppt
+        bindsym Up resize shrink height 5 px or 5 ppt
+        bindsym Right resize grow width 5 px or 5 ppt
+
+        bindsym Return mode "default"
+        bindsym Escape mode "default"
+}
+
+bindsym $mod+r mode "resize"
+
+# sway does not set DISPLAY/WAYLAND_DISPLAY in the systemd user environment
+# See FS#63021
+# Adapted from xorg's 50-systemd-user.sh, which achieves a similar goal.
+
+# Upstream refuses to set XDG_CURRENT_DESKTOP so we have to.
+exec systemctl --user set-environment XDG_CURRENT_DESKTOP=sway
+exec systemctl --user set-environment MPD_HOST="$XDG_RUNTIME_DIR/mpd_socket"
+exec systemctl --user import-environment DISPLAY \
+                                         SWAYSOCK \
+                                         WAYLAND_DISPLAY \
+                                         XDG_CURRENT_DESKTOP
+
+exec hash dbus-update-activation-environment 2>/dev/null && \
+     dbus-update-activation-environment --systemd DISPLAY \
+                                                  SWAYSOCK \
+                                                  XDG_CURRENT_DESKTOP=sway \
+                                                  WAYLAND_DISPLAY
+
+exec "systemctl --user import-environment {,WAYLAND_}DISPLAY SWAYSOCK; systemctl --user start sway-session.target"

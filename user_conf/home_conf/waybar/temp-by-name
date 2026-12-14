@@ -42,10 +42,10 @@ read_cpu() {
     cpu_total=$((user + system + idle))
 }
 
-colorize() { # $1 value, $2 icon, $3 displayed text
-    if [ "$1" -ge 90 ]; then
+colorize() { # $1 value, $2 icon, $3 displayed text, [$4 orange from], [$5 red from]
+    if [ "$1" -ge "${5:-90}" ]; then
         echo "<span font='14' color='$color'>$2</span><span color='#FF0000'>$3</span>"
-    elif [ "$1" -ge 70 ]; then
+    elif [ "$1" -ge "${4:-70}" ]; then
         echo "<span font='14' color='$color'>$2</span><span color='#FFA500'>$3</span>"
     else
         echo "<span font='14' color='$color'>$2</span><span>$3</span>"
@@ -80,9 +80,24 @@ while true; do
 
     tooltip="$name: $temp_raw m°C\\rLoad: $busy_full%"
     temp=$(( temp_raw / 1000 ))
+    warn=70
+    crit=90
+
+    # GPU: show the junction (hotspot) temperature, the rest goes in the tooltip
+    if (( is_gpu )); then
+        edge=$temp
+        temp=$(( $(< "$hwmon/temp2_input") / 1000 ))
+        warn=95
+        crit=105
+        mem=$(( $(< "$hwmon/temp3_input") / 1000 ))
+        watts=$(( $(< "$hwmon/power1_average") / 1000000 ))
+        cap=$(( $(< "$hwmon/power1_cap") / 1000000 ))
+        vram=$(LC_ALL=C awk -v u="$(< "$hwmon/device/mem_info_vram_used")" -v t="$(< "$hwmon/device/mem_info_vram_total")" 'BEGIN{printf "%.1f / %.1f GB", u / 1e9, t / 1e9}')
+        tooltip="$name\\rJunction: $temp°C\\rEdge: $edge°C\\rMemory: $mem°C\\rPower: $watts / $cap W\\rVRAM: $vram\\rLoad: $busy_full%"
+    fi
 
     busy_text=$(printf "%2d%%" "$busy_percent")
-    text="$(colorize "$temp" " " "$temp°C") $(colorize "$busy_percent" "" "$busy_text")"
+    text="$(colorize "$temp" " " "$temp°C" "$warn" "$crit") $(colorize "$busy_percent" "" "$busy_text")"
 
     echo "{\"text\": \"$text\", \"tooltip\": \"$tooltip\"}"
     sleep "$interval"
