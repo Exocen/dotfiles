@@ -122,6 +122,10 @@ services:
     environment:
       USER_UID: 1000
       USER_GID: 1000
+      # Written to app.ini at each start. OpenID unused, and its sign-up, when explicitly
+      # enabled, may bypass DISABLE_REGISTRATION
+      GITEA__openid__ENABLE_OPENID_SIGNIN: "false"
+      GITEA__openid__ENABLE_OPENID_SIGNUP: "false"
     ports:
       - "22:22"
       - "127.0.0.1:3000:3000" # nginx_certbot git.DOMAIN

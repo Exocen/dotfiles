@@ -1,5 +1,4 @@
 ## ⚙️ Dotfiles
-[![CI](https://git.meticae.com/Exocen/dotfiles/actions/workflows/ci.yml/badge.svg?branch=Strix)](https://git.meticae.com/Exocen/dotfiles/actions?workflow=ci.yml)
 
 My configuration files, samples, and helpers
 
@@ -38,7 +37,7 @@ Exit code 1 if any step failed, details in the log file.
 ![script_execution_sample](samples/sample.png)
 
 #### Tested on
-On each push, the [CI](https://git.meticae.com/Exocen/dotfiles/actions?workflow=ci.yml) (badge above)
+On each push, the CI
 runs `install.sh -n` in a fresh container of each distribution, one job each
 (`install.sh on <image>`), with `docker_conf/install_test/docker-run.sh <image>`:
 
