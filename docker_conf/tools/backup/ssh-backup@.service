@@ -1,0 +1,17 @@
+# /etc/systemd/system/ssh-backup@.service
+# One instance per host to back up: ssh-backup@HOST.service
+
+[Unit]
+Description=ssh backup %i
+After=network.target
+OnFailure=notify-email@%n.service
+
+[Service]
+# oneshot: mega-backup.service waits for the end of the backup
+Type=oneshot
+# Archives hold mails, secrets and keys: readable by root only
+UMask=0077
+ExecStart=/root/ssh-backup %i /
+
+[Install]
+WantedBy=default.target

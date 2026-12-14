@@ -1,0 +1,19 @@
+# /etc/systemd/system/mega-backup.service
+# Sends the archives of ssh-backup@HOST.service to the cloud, once all are done.
+# Replace HOST1 and HOST2 with the hosts to back up.
+# Wants (not Requires): a host down doesn't prevent sending the other one's archive.
+# Started by mega-backup.timer, which starts the backups too.
+
+[Unit]
+Description=mega backup
+Wants=ssh-backup@HOST1.service ssh-backup@HOST2.service
+After=network.target ssh-backup@HOST1.service ssh-backup@HOST2.service
+OnFailure=notify-email@%i.service
+
+[Service]
+Type=simple
+# sync mirrors the deletions (rotation) too: limited, in case the local archives are lost
+ExecStart=rclone sync --max-delete 5 /docker-backup mega:docker-backup/
+
+[Install]
+WantedBy=default.target
