@@ -11,7 +11,7 @@ export POSTMASTER_ADDRESS="admin.mail"
 # gitea_runner: jobs run in parallel
 export GITEA_RUNNER_CAPACITY=2
 export GITEA_RUNNER_TOKEN=""
-#export NGINX_FILEBROWSER_PATH=""
+#export FILEBROWSER_PATH="" # folder served by filebrowser (fb.DOMAIN)
 # ma_game: Gitea user/org owning the image git.DOMAIN/<owner>/ma_game
 # (lowercase); DNS record game.DOMAIN required
 export MA_GAME_IMAGE_OWNER="user"

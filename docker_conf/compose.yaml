@@ -53,9 +53,7 @@ services:
     volumes:
       - /docker-data/letsencrypt:/etc/letsencrypt/
       - /docker-data/nginx/static/:/usr/share/nginx:ro
-      - /docker-data/nginx/htpasswd:/etc/nginx/htpasswd:ro
       - /etc/localtime:/etc/localtime:ro
-      - ${NGINX_FILEBROWSER_PATH:-/dev/null}:/usr/share/nginx_local:ro
 
   mail_server:
     <<: *common

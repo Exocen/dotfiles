@@ -17,5 +17,3 @@ find "$tmpD" -type f -print0 | xargs -0 sed -i 's/\[DOMAIN\]/'"$DOMAIN"'/g'
 mkdir -p "$STATIC"
 cp -r "$tmpD"/* "$STATIC"
 rm -rf "$tmpD"
-
-touch /docker-data/nginx/htpasswd
