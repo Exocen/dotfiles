@@ -107,7 +107,7 @@ services:
       - path: /docker-data/secrets/vaultwarden.env
         required: false
     ports:
-      - "127.0.0.1:8080:80" # nginx_certbot vw.DOMAIN
+      - "127.0.0.1:8083:80" # nginx_certbot vw.DOMAIN (8080: CrowdSec on the host)
     volumes:
       - /docker-data/vaultwarden/:/data/
       - /etc/localtime:/etc/localtime:ro
