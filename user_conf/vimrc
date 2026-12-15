@@ -214,8 +214,6 @@ set encoding=utf8
 " Use Unix as the standard file type
 set ffs=unix,dos,mac
 
-let g:SimpylFold_docstring_preview = 1
-
 
 """""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 " => Files, backups and undo
@@ -239,9 +237,9 @@ set smarttab
 set shiftwidth=4
 set tabstop=4
 
-" Linebreak on 500 characters
+" Soft wrap at word boundaries, never hard wrap
 set lbr
-set tw=500
+set tw=0
 
 set ai "Auto indent
 set si "Smart indent
@@ -391,20 +389,12 @@ set wrap
 set linebreak
 " note trailing space at end of next line
 set showbreak=>\ \ \
-autocmd BufWritePre * %s/\s\+$//e
 
 " Auto indent "
 map <leader>i gg=G<C-o><C-o>
 
-" GoTo need youcompleteme plugin
-nnoremap <leader>m :YcmCompleter GoTo<CR>
-nnoremap <leader>M :YcmCompleter GoToReferences<CR>
-
 " Fold disabled
 set nofoldenable
-
-let g:ycm_autoclose_preview_window_after_insertion = 1
-let g:ycm_autoclose_preview_window_after_completion = 1
 
 """""""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 " => Helper functions
@@ -489,10 +479,6 @@ noremap gb :BackToOriginalBuffer<CR>
 
 let g:easycomplete_diagnostics_next = "<S-D-n>"
 let g:easycomplete_diagnostics_prev = "<S-D-p>"
-
-let g:lightline = {
-            \ 'colorscheme': 'wombat',
-            \ }
 
 let g:lightline = {
             \ 'colorscheme': 'wombat',

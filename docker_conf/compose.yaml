@@ -28,6 +28,10 @@ networks:
   user_network:
     external: true
 
+volumes:
+  # Holds only the ci_docker socket file
+  ci_docker_sock:
+
 configs:
   # act_runner config: capacity = jobs run in parallel by the single gitea_runner
   # (one container, so docker-manager keeps monitoring it by name)
@@ -150,20 +154,49 @@ services:
     # Server
     #   SSH_PORT = 2222
 
+  # Dedicated dockerd for the CI jobs: images, builds, containers and job workspaces
+  # all live in RAM (tmpfs), so the tests never wear the SSD. The cost: base images
+  # are pulled again after each restart. Only the socket file goes through a volume.
+  ci_docker:
+    <<: *common
+    image: docker:dind
+    container_name: ci_docker
+    privileged: true
+    environment:
+      DOCKER_TLS_CERTDIR: ""
+    command: ["--host=unix:///run/ci/docker.sock"]
+    volumes:
+      - ci_docker_sock:/run/ci
+      - type: tmpfs
+        target: /var/lib/docker
+        tmpfs:
+          size: 12884901888 # 12 GiB max; only the used part takes RAM
+    healthcheck:
+      test: ["CMD-SHELL", "docker -H unix:///run/ci/docker.sock info >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
   gitea_runner:
     <<: *common
     image: docker.io/gitea/runner:latest
     container_name: gitea_runner
+    depends_on:
+      ci_docker:
+        condition: service_healthy
     environment:
       GITEA_INSTANCE_URL: https://git.${DOMAIN:-localhost}
       GITEA_RUNNER_REGISTRATION_TOKEN: ${GITEA_RUNNER_TOKEN:-}
       GITEA_RUNNER_NAME: runner1
       CONFIG_FILE: /config.yaml
+      # The jobs talk to the RAM-only dockerd, not to the host's
+      DOCKER_HOST: unix:///run/ci/docker.sock
     configs:
       - source: gitea_runner_config
         target: /config.yaml
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ci_docker_sock:/run/ci
 
   snappymail:
     <<: *common

@@ -10,7 +10,7 @@ on:
 
 jobs:
   lint:
-    name: Lint (shellcheck + compose)
+    name: Lint (shellcheck + compose + configs)
     runs-on: ubuntu-latest
     container:
       image: ubuntu:latest
@@ -18,7 +18,7 @@ jobs:
     steps:
       - name: Étape Préparatoire - Installation des outils de lint
         run: |
-          apt-get update && apt-get install -y git shellcheck docker-compose-v2
+          apt-get update && apt-get install -y git shellcheck docker-compose-v2 zsh sway
 
       - name: Étape 1 - Private Git Clone
         env:
@@ -38,6 +38,13 @@ jobs:
         # Parses, merges and interpolates compose.yaml (no daemon needed)
         run: |
           docker compose -f docker_conf/compose.yaml config --quiet
+
+      - name: Étape 4 - Zsh syntax
+        run: zsh -n user_conf/zshrc
+
+      - name: Étape 5 - Sway config
+        # Parses the config without starting a session (exec lines are not run)
+        run: HOME=/root sway --validate --config user_conf/home_conf/sway/config
 
   check:
     # One job per distribution: separate result for each in Gitea Actions (listed in README.md)

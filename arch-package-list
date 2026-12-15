@@ -61,3 +61,5 @@ mpd mpc rmpc cava
 #woeusb
 # Arch wiki offline doc
 arch-wiki-docs wikiman
+# Secret scanner (pre-commit hook in .githooks, enabled with: git config core.hooksPath .githooks)
+gitleaks

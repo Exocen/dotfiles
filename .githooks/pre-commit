@@ -1,0 +1,9 @@
+#!/bin/sh
+# Block a commit that stages a secret (token, key, password...).
+# Enabled with: git config core.hooksPath .githooks
+# Bypass once (false positive): git commit --no-verify
+if ! command -v gitleaks 1>/dev/null 2>&1; then
+    echo "pre-commit: gitleaks not installed, secret scan skipped (pacman -S gitleaks)" >&2
+    exit 0
+fi
+exec gitleaks git --pre-commit --staged --redact --no-banner

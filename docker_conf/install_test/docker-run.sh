@@ -12,7 +12,7 @@ LOCAL=$(dirname "$(readlink -f "$0")")
 REPO=$(readlink -f "$LOCAL/../..")
 imgs=("debian" "ubuntu" "fedora" "alpine" "archlinux" "opensuse/tumbleweed" "almalinux")
 DEV=false
-WORK=$(mktemp -d -p /var/tmp/)
+WORK=$(mktemp -d -p /dev/shm/)
 trap 'rm -rf "$WORK"' EXIT
 
 if [ "$1" = "--dev" ]; then

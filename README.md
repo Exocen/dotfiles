@@ -9,6 +9,11 @@ My configuration files, samples, and helpers
 | `docker_conf/` | Self-hosted services with docker compose (below) |
 | `samples/` | Reference snippets: iptables, sshfs, static IP, systemd units |
 
+### 🔒 Secret scan before each commit
+
+`.githooks/pre-commit` runs [gitleaks](https://github.com/gitleaks/gitleaks) on the staged changes.
+Enable it once per clone: `git config core.hooksPath .githooks`
+
 ### 🪄 Automatic installation script
 
 #### Run *install.sh* to
