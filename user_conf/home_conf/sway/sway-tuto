@@ -34,6 +34,7 @@ Option + Space: Toggle focus between tiling and floating
 Option + p/c: Focus parent/child window
 Option + r: Resize window
 Option + Shift + a: Kill focused window
+Option + Shift + u: Pacman upgrade (popup)
 Option + \`: Swap container to one on the next displayed monitor
 
 Option + Shift + r: Reload sway

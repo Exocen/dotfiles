@@ -106,8 +106,8 @@ bindsym $mod+Shift+m exec swaymsg output $(swaymsg -t get_outputs -p | grep "(fo
 # Kill focused window
 bindsym $mod+Shift+A kill
 
-# Pacman full upgrade (notifies at start and end)
-bindsym $mod+Shift+U exec notify-send -t 5000 -r 3 "Running Pacman upgrade" && sudo pacman -Syu --noconfirm && notify-send -t 5000 -r 2 -u low "Pacman upgrade succeded"
+# Pacman full upgrade, rofi popup (updates, Arch news, confirmation)
+bindsym $mod+Shift+U exec "$CONFIG/system-update"
 
 # App launcher
 # combi mode: select a specific mode with !r (run), !d (drun), !w (windows)
