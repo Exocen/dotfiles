@@ -1,0 +1,41 @@
+#!/bin/bash
+# Arch full upgrade with a rofi popup (see the $mod+Shift+u binding in sway/config):
+# pending updates + latest Arch news in the popup, upgrade only if confirmed there.
+# Needs a passwordless sudo for pacman (no terminal to type a password in).
+
+NEWS_URL="https://archlinux.org/feeds/news/"
+LOG="${XDG_RUNTIME_DIR:-/tmp}/system-update.log"
+
+updates=$(checkupdates 2>/dev/null)
+if [ -z "$updates" ]; then
+    notify-send -t 5000 -r 3 -u low "Pacman upgrade" "Nothing to upgrade"
+    exit 0
+fi
+count=$(echo "$updates" | wc -l)
+
+# Pango markup for rofi's message bar. The 1st <title> is the feed's own title
+news="(could not fetch the Arch news)"
+if feed=$(curl -fsS --max-time 5 "$NEWS_URL" 2>/dev/null); then
+    news=$(echo "$feed" | grep -oP '(?<=<title>)[^<]+' | tail -n +2 | head -n 5 | sed 's/^/• /')
+fi
+
+choice=$(
+    { echo "Upgrade $count package(s)"; echo "Cancel"; echo "$updates"; } |
+        rofi -dmenu -i -no-custom -p "Pacman" -mesg "<b>Arch news</b>
+$news" -l 15
+)
+[[ "$choice" == "Upgrade "* ]] || exit 0
+
+notify-send -t 5000 -r 3 "Pacman upgrade" "Running ($count packages)"
+# --noconfirm only answers pacman's defaults: a conflict or removal is refused, not forced
+if sudo -n pacman -Syu --noconfirm >"$LOG" 2>&1; then
+    msg="Succeeded ($count packages)"
+    pacnew=$(find /etc \( -name '*.pacnew' -o -name '*.pacsave' \) 2>/dev/null | wc -l)
+    [ "$pacnew" -gt 0 ] && msg="$msg
+$pacnew config file(s) to merge: sudo pacdiff"
+    notify-send -t 10000 -r 3 -u low "Pacman upgrade" "$msg"
+else
+    notify-send -t 0 -r 3 -u critical "Pacman upgrade" "Failed, see $LOG
+$(tail -n 3 "$LOG")"
+    exit 1
+fi
