@@ -86,10 +86,13 @@ dependents() {
 
 refresh_score() {
 	# $1 cont name / $2 score
-	local state health
-	read -r state health < <(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1" 2>/dev/null)
-	if [ "$state" = "paused" ] || [ "$health" = "starting" ]; then
-		# paused by a backup (docker-data-archive) or still starting: unchanged
+	local state health streak
+	read -r state health streak < <(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}} {{.State.Health.FailingStreak}}{{end}}' "$1" 2>/dev/null)
+	if [ "$state" = "paused" ] || [ "$health" = "starting" ] ||
+		[[ "$state" = running && "$health" = unhealthy && "$streak" = 0 ]]; then
+		# paused by a backup (docker-data-archive) or still starting: unchanged.
+		# Docker also leaves a container "unhealthy" without any failed probe after
+		# a pause, until its next probe (30min for nginx_certbot)
 		echo "$2"
 	elif [ "$state" = "running" ] && [ "$health" != "unhealthy" ]; then
 		echo 0
@@ -227,9 +230,21 @@ docker_start() {
 	done
 	[ ${#ready[@]} -eq 0 ] && return
 	# depends_on orders the start (e.g. gluetun healthy before its dependents)
-	compose up -d "${ready[@]}"
+	if compose up -d "${ready[@]}"; then
+		for cont in "${ready[@]}"; do
+			run_hook "$cont" post-start
+		done
+		return
+	fi
+	# One failing service (e.g. port already in use) aborts the start of all of them:
+	# start them one by one, the failed one is then caught by check_loop
+	echo "Group start failed, starting services one by one."
 	for cont in "${ready[@]}"; do
-		run_hook "$cont" post-start
+		if compose up -d "$cont"; then
+			run_hook "$cont" post-start
+		else
+			echo "$cont failed to start."
+		fi
 	done
 }
 
