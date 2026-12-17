@@ -44,7 +44,7 @@ jobs:
 
       - name: Étape 5 - Sway config
         # Parses the config without starting a session (exec lines are not run)
-        run: HOME=/root sway --validate --config user_conf/home_conf/sway/config
+        run: XDG_RUNTIME_DIR=$(mktemp -d) HOME=/root sway --validate --config user_conf/home_conf/sway/config
 
   check:
     # One job per distribution: separate result for each in Gitea Actions (listed in README.md)
