@@ -1,13 +1,13 @@
 [global]
-#follow = keyboard
-monitor = 1
+    follow = keyboard
+    layer = overlay
 
 ### Geometry ###
     height = (0, 1000)
     width = (0, 1000)
 
-# Position the notification in the top right corner
-    origin = top-left
+# Position: top edge, horizontally centered
+    origin = top-center
 
 # Scale factor. It is auto-detected if value is 0.
     scale = 0
@@ -98,7 +98,7 @@ monitor = 1
 # Set to 0 to disable.
 # A client can set the 'transient' hint to bypass this. See the rules
 # section for how to disable this if necessary
-# idle_threshold = 120
+    idle_threshold = 120
 
 ### Text ###
 
@@ -355,6 +355,11 @@ monitor = 1
 #    override_pause_level
 #
 # Shell-like globbing will get expanded.
+
+# Confirmation of sway/dnd-toggle, shown even while paused
+[dnd]
+    appname = "dnd"
+    override_pause_level = 100
 
 [play_sound]
     summary = "*"

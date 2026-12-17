@@ -1,7 +1,21 @@
 #!/bin/bash
+# Swap all the windows of the two monitors, by exchanging their visible
+# workspaces (they keep their numbers). The focus follows the current one.
 
-SWAP_TO=`swaymsg -p -t get_workspaces | grep -oP "Workspace \K\d*$"`
-FOCUS_TO=$(echo `swaymsg -p -t get_workspaces` | grep -oP "Workspace \d Output:\s\K\S*")
-CON_ID=$(echo `swaymsg -p -t get_tree` | grep -oP "workspace \"$SWAP_TO\" #\K\d*")
+# visible workspace and output of the focused monitor, then of the next one
+mapfile -t ws < <(swaymsg -t get_workspaces | jq -r '
+    [.[] | select(.visible)] as $v
+    | ($v | map(.focused) | index(true)) as $i
+    | select($i != null and ($v | length) > 1)
+    | $v[$i], $v[($i + 1) % ($v | length)]
+    | .name, .output
+')
 
-swaymsg swap container with con_id $CON_ID && swaymsg focus output $FOCUS_TO
+# Single monitor
+[ "${#ws[@]}" -eq 4 ] || exit 0
+cur=${ws[0]} cur_out=${ws[1]} other=${ws[2]} other_out=${ws[3]}
+
+go="workspace --no-auto-back-and-forth"
+swaymsg "$go \"$other\"; move workspace to output $cur_out;" \
+    "$go \"$cur\"; move workspace to output $other_out;" \
+    "$go \"$other\"; $go \"$cur\""

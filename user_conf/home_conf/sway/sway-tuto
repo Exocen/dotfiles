@@ -35,7 +35,10 @@ Option + p/c: Focus parent/child window
 Option + r: Resize window
 Option + Shift + a: Kill focused window
 Option + Shift + u: Pacman upgrade (popup)
-Option + \`: Swap container to one on the next displayed monitor
+Option + n: Show previous notification
+Option + Shift + n: Close all notifications
+Option + i: Do not disturb (critical only)
+Option + \`: Swap all windows between monitors
 
 Option + Shift + r: Reload sway
 Ctrl + Escape + p: Power off
