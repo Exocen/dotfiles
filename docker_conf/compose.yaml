@@ -167,10 +167,12 @@ services:
     command: ["--host=unix:///run/ci/docker.sock"]
     volumes:
       - ci_docker_sock:/run/ci
-      - type: tmpfs
-        target: /var/lib/docker
-        tmpfs:
-          size: 12884901888 # 12 GiB max; only the used part takes RAM
+    # 12 GiB max; only the used part takes RAM. `exec` is required: Docker mounts
+    # tmpfs as noexec by default, and the job workspaces (volumes, so bind mounts
+    # of this tmpfs) inherit it, so cargo couldn't run the build scripts it compiles
+    # ("Permission denied (os error 13)"). The long `type: tmpfs` syntax can't set it.
+    tmpfs:
+      - /var/lib/docker:size=12g,exec
     healthcheck:
       test: ["CMD-SHELL", "docker -H unix:///run/ci/docker.sock info >/dev/null 2>&1"]
       interval: 15s
