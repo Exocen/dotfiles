@@ -1,0 +1,197 @@
+#!/usr/bin/env sh
+# Append the data disks of this machine to fstab (/ and /boot are left to genfstab).
+# Dry run by default; safe to run again.
+FSTAB=/etc/fstab
+UNIT_DIR="${UNIT_DIR:-/etc/systemd/system}"
+MNT_BASE="${MNT_BASE:-/mnt}"
+MIN_GIB=10
+apply=false
+removable=false
+
+usage() {
+	cat <<USAGE
+${0##*/} [-y] [-r] [-f FSTAB]
+  -y        write the changes (default: only print them)
+  -r        include removable / hotplug disks
+  -f FSTAB  target file (default: /etc/fstab)
+USAGE
+}
+
+while getopts 'yrf:h' opt; do
+	case $opt in
+	y) apply=true ;;
+	r) removable=true ;;
+	f) FSTAB=$OPTARG ;;
+	h) usage && exit 0 ;;
+	*) usage >&2 && exit 1 ;;
+	esac
+done
+[ -r "$FSTAB" ] || {
+	echo "Cannot read $FSTAB" >&2
+	exit 1
+}
+
+# Owner of the files on filesystems without unix permissions
+owner=${SUDO_USER:-$(id -un)}
+ids="uid=$(id -u "$owner"),gid=$(id -g "$owner")"
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+: >"$tmp/lines"
+: >"$tmp/units"
+
+field() { lsblk -dno "$2" "$1" | sed 's/[[:space:]]*$//'; }
+
+# Active (not commented) fstab lines, plus the planned ones
+entries() { grep -hv '^[[:space:]]*#' "$FSTAB" "$tmp/lines"; }
+has_source() { entries | awk -v s="$1" '$1 == s { f = 1 } END { exit !f }'; }
+has_target() { entries | awk -v t="$1" '$2 == t { f = 1 } END { exit !f }'; }
+
+# first_free NAME CHECK: NAME, NAME_2, NAME_3... until CHECK fails
+first_free() {
+	n=$1 i=2
+	while "$2" "$n"; do
+		n=$1_$i
+		i=$((i + 1))
+	done
+	echo "$n"
+}
+mnt_used() { has_target "$MNT_BASE/$1"; }
+mapper_used() { has_source "/dev/mapper/$1" || [ -e "$UNIT_DIR/$1-unlock.service" ]; }
+
+# HDD_600G, SSD_2T... (size rounded to one significant digit)
+disk_name() {
+	kind=SSD
+	[ "$(field "$1" ROTA)" -eq 1 ] && kind=HDD
+	awk -v b="$(lsblk -dbno SIZE "$1")" -v k="$kind" 'BEGIN {
+		g = b / 1073741824
+		if (g >= 900) { printf "%s_%dT", k, int(g / 1024 + 0.5); exit }
+		p = 1
+		while (g / p >= 10) p *= 10
+		printf "%s_%dG", k, int(g / p + 0.5) * p
+	}'
+}
+
+add_line() { # source target type options
+	printf '%s\t%s\t%s\t%s\t0\t0\n' "$1" "$2" "$3" "$4" >>"$tmp/lines"
+}
+
+add_bitlocker() { # device uuid
+	# Already opened and listed in fstab
+	for m in $(lsblk -lnpo NAME "$1" | grep '^/dev/mapper/'); do
+		has_source "$m" && return 0
+	done
+	# Reuse the unit of a previous run
+	unit=$(grep -ls "/dev/disk/by-uuid/$2 " "$UNIT_DIR"/*-unlock.service | head -n 1)
+	if [ -n "$unit" ]; then
+		name=${unit##*/}
+		name=${name%-unlock.service}
+		has_source "/dev/mapper/$name" && return 0
+	else
+		name=$(first_free windows mapper_used)
+	fi
+	target=$MNT_BASE/$(first_free windows mnt_used)
+	if [ -z "$unit" ]; then
+		cat >"$tmp/$name-unlock.service" <<UNIT
+[Unit]
+Description=Unlock BitLocker volume (clear key) as /dev/mapper/$name
+After=systemd-udev-settle.service
+DefaultDependencies=no
+Before=$(systemd-escape -p --suffix=mount "$target")
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ExecStart=$(command -v cryptsetup || echo /usr/bin/cryptsetup) open --type bitlk /dev/disk/by-uuid/$2 $name
+ExecStop=$(command -v cryptsetup || echo /usr/bin/cryptsetup) close $name
+TimeoutStartSec=15
+UNIT
+		echo "$name-unlock.service" >>"$tmp/units"
+	fi
+	add_line "/dev/mapper/$name" "$target" ntfs3 \
+		"defaults,nofail,$ids,windows_names,x-systemd.requires=$name-unlock.service,x-systemd.device-timeout=10"
+}
+
+for dev in $(lsblk -lnpo NAME | awk '!seen[$0]++'); do
+	case $(field "$dev" TYPE) in
+	disk | part | lvm | raid*) ;;
+	*) continue ;;
+	esac
+	fs=$(field "$dev" FSTYPE)
+	uuid=$(field "$dev" UUID)
+	[ -n "$uuid" ] || continue
+	case $fs in
+	ext4 | xfs | btrfs | ntfs | exfat | BitLocker) ;;
+	*) continue ;;
+	esac
+	[ "$(lsblk -dbno SIZE "$dev")" -ge $((MIN_GIB * 1073741824)) ] || continue
+	if ! $removable; then
+		# RM / HOTPLUG are also read on the parent disk
+		lsblk -snro RM,HOTPLUG "$dev" | grep -q 1 && continue
+	fi
+	# System mounts belong to genfstab
+	lsblk -dno MOUNTPOINTS "$dev" | grep -qE '^(/|/boot|/efi|/home|/var|/usr)(/|$)' && continue
+	# Windows recovery partition
+	[ "$(field "$dev" PARTTYPE)" = de94bba4-06d1-4d40-a16a-bfd50179d6ac ] && continue
+
+	if [ "$fs" = BitLocker ]; then
+		add_bitlocker "$dev" "$uuid"
+		continue
+	fi
+	label=$(field "$dev" LABEL)
+	if has_source "UUID=$uuid" || has_source "$dev" ||
+		has_source "/dev/disk/by-uuid/$uuid" ||
+		{ [ -n "$label" ] && has_source "LABEL=$label"; } ||
+		{ p=$(field "$dev" PARTUUID) && [ -n "$p" ] && has_source "PARTUUID=$p"; }; then
+		continue
+	fi
+	target=$MNT_BASE/$(first_free "$(disk_name "$dev")" mnt_used)
+	case $fs in
+	ntfs) add_line "UUID=$uuid" "$target" ntfs3 "defaults,nofail,$ids,windows_names" ;;
+	exfat) add_line "UUID=$uuid" "$target" exfat "defaults,nofail,$ids" ;;
+	*) add_line "UUID=$uuid" "$target" "$fs" "defaults,nofail" ;;
+	esac
+done
+
+if [ ! -s "$tmp/lines" ]; then
+	echo "Nothing to add to $FSTAB"
+	exit 0
+fi
+echo "# Lines for $FSTAB:"
+cat "$tmp/lines"
+while read -r u; do
+	printf '\n# New unit %s/%s:\n' "$UNIT_DIR" "$u"
+	cat "$tmp/$u"
+	echo "WARNING: BitLocker unlock only works with a clear key (protection suspended)," >&2
+	echo "         not with a password, TPM or recovery key." >&2
+done <"$tmp/units"
+
+if ! $apply; then
+	printf '\nDry run: use -y to write\n'
+	exit 0
+fi
+[ -w "$FSTAB" ] || {
+	echo "$FSTAB is not writable, run with sudo" >&2
+	exit 1
+}
+
+# Check the result before touching the real file
+awk '{ print $2 }' "$tmp/lines" | while read -r dir; do mkdir -p "$dir" || exit 1; done || exit 1
+{
+	cat "$FSTAB"
+	printf '\n# Added by %s\n' "${0##*/}"
+	cat "$tmp/lines"
+} >"$tmp/fstab"
+if findmnt --verify --tab-file "$FSTAB" >/dev/null 2>&1 &&
+	! findmnt --verify --tab-file "$tmp/fstab"; then
+	echo "Verification failed, $FSTAB left unchanged" >&2
+	exit 1
+fi
+while read -r u; do
+	install -m 644 "$tmp/$u" "$UNIT_DIR/$u" || exit 1
+done <"$tmp/units"
+backup=$FSTAB.bak.$(date +%s)
+cp -p "$FSTAB" "$backup" && cat "$tmp/fstab" >"$FSTAB" || exit 1
+[ "$FSTAB" = /etc/fstab ] && systemctl daemon-reload
+echo "Done (backup: $backup). Check, then mount with: sudo mount -a"
