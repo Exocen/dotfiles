@@ -323,7 +323,7 @@
             <p>SnappyMail client.</p>
           </div>
         </a>
-        <a href="https://stream.[DOMAIN]/" style="text-decoration: none; color: inherit;">
+        <a href="https://stream.[DOMAIN]/" data-needs="stream" hidden style="text-decoration: none; color: inherit;">
           <div class="block">
             <h3>Stream</h3>
             <p>Live streams.</p>
@@ -472,6 +472,12 @@
         if (!r.ok) { return; }
         document.querySelectorAll('[data-needs="game"]').forEach(function (el) { el.hidden = false; });
         if (location.hash === '#game') { show(); }
+      }).catch(function () { });
+
+      /* Stream: link shown only if the owncast container answers */
+      fetch('/stream-up', { cache: 'no-store' }).then(function (r) {
+        if (!r.ok) { return; }
+        document.querySelectorAll('[data-needs="stream"]').forEach(function (el) { el.hidden = false; });
       }).catch(function () { });
 
       /* Resume: link and section shown only if main_cv.pdf exists */
