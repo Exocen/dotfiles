@@ -1,0 +1,12 @@
+#!/bin/bash
+# Toggle do not disturb: pause level 31 hides everything but critical
+# notifications (see override_pause_level in dunstrc)
+
+if [ "$(dunstctl get-pause-level)" -eq 0 ]; then
+    dunstctl set-pause-level 31
+    msg="On: critical only"
+else
+    dunstctl set-pause-level 0
+    msg="Off"
+fi
+notify-send -a dnd -u low -t 3000 -h string:x-dunst-stack-tag:dnd "Do not disturb" "$msg"
