@@ -5,12 +5,17 @@ Usage : space-wallpaper [theme]  (remplace le fond en cours)
 Themes : vue-soleil (par defaut), solaire, nebuleuse, galaxie, orbite, aurores,
 ciel-profond (un fichier par theme dans wallpaper/)
 Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl
+
+Un ecran dont l'espace de travail visible a une fenetre non flottante est fige :
+sway seul continuerait a le redessiner des qu'un bout depasse (barre transparente).
 """
 import ctypes
 import fcntl
+import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 import time
 
@@ -72,7 +77,7 @@ import gi  # noqa: E402
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gdk, GLib, GLibUnix, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, GLibUnix, Gtk  # noqa: E402
 from gi.repository import Gtk4LayerShell as Layer  # noqa: E402
 from OpenGL import GL  # noqa: E402
 from OpenGL.GL import shaders  # noqa: E402
@@ -111,6 +116,8 @@ class Screen(Gtk.Window):
         self.geometry = {"ORIGIN": origin, "SIZE": size, "TOTAL": total}
         self.programs = None
         self.frame = None
+        self.connector = monitor.get_connector()  # nom sway : DP-1, ...
+        self.paused = False
 
         Layer.init_for_window(self)
         Layer.set_namespace(self, "space-wallpaper")
@@ -125,7 +132,7 @@ class Screen(Gtk.Window):
         self.area.set_auto_render(False)
         self.area.connect("realize", self.setup)
         self.area.connect("render", self.render)
-        self.area.add_tick_callback(self.tick)
+        self.ticking = self.area.add_tick_callback(self.tick)
         self.set_child(self.area)
         self.present()
 
@@ -151,6 +158,9 @@ class Screen(Gtk.Window):
     def tick(self, _widget, clock):
         # appele a chaque rafraichissement tant que le fond est visible (rien sinon) ;
         # l'heure du rafraichissement est commune a tous les ecrans
+        if self.paused and self.frame is not None:  # apres au moins une image
+            self.ticking = None
+            return GLib.SOURCE_REMOVE  # aucun reveil pendant la pause
         now = clock.get_frame_time() / 1e6
         frame = int(now * FPS)
         if frame != self.frame:
@@ -158,6 +168,12 @@ class Screen(Gtk.Window):
             self.now = now % CYCLE
             self.area.queue_render()
         return GLib.SOURCE_CONTINUE
+
+    def set_paused(self, paused):
+        self.paused = paused
+        if not paused and self.ticking is None:
+            self.sky_step = None
+            self.ticking = self.area.add_tick_callback(self.tick)
 
     def draw(self, program, width, height):
         GL.glViewport(0, 0, width, height)
@@ -208,10 +224,72 @@ def layout(monitors):
     return [(m, g.x, g.y, g.width, g.height) for m, g in boxes if g.width and g.height]
 
 
+def covered_outputs():
+    """Ecrans dont l'espace de travail visible a une fenetre non flottante."""
+    tree = json.loads(subprocess.check_output(["swaymsg", "-r", "-t", "get_tree"]))
+    return {
+        output["name"]
+        for output in tree["nodes"]
+        for workspace in output["nodes"]
+        if workspace["name"] == output.get("current_workspace") and workspace["nodes"]
+    }
+
+
 class App(Gtk.Application):
     def __init__(self):
         super().__init__()
         self.pending = None
+        self.screens = []
+        self.events = None
+        self.checking = False
+
+    def watch(self):
+        """Suivre les fenetres de sway pour figer les ecrans couverts."""
+        self.events = Gio.Subprocess.new(
+            ["swaymsg", "-r", "-m", "-t", "subscribe", '["window","workspace"]'],
+            Gio.SubprocessFlags.STDOUT_PIPE)
+        self.lines = Gio.DataInputStream.new(self.events.get_stdout_pipe())
+        self.lines.read_line_async(GLib.PRIORITY_DEFAULT, None, self.event)
+        self.check_later()
+
+    def event(self, stream, result):
+        line, _length = stream.read_line_finish(result)
+        if line is None:  # abonnement perdu : mieux vaut tout animer
+            self.pause(set())
+            return
+        # les titres changent sans cesse et ne deplacent rien
+        try:
+            change = json.loads(line).get("change")
+        except ValueError:
+            change = None
+        if change not in ("title", "mark", "urgent"):
+            self.check_later()
+        stream.read_line_async(GLib.PRIORITY_DEFAULT, None, self.event)
+
+    def check_later(self):
+        # regrouper les evenements qui arrivent en rafale
+        if not self.checking:
+            self.checking = True
+            GLib.timeout_add(100, self.check)
+
+    def check(self):
+        self.checking = False
+        try:
+            covered = covered_outputs()
+        except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            print(f"get_tree : {error}", file=sys.stderr)
+            covered = set()
+        self.pause(covered)
+        return GLib.SOURCE_REMOVE
+
+    def pause(self, covered):
+        for screen in self.screens:
+            screen.set_paused(screen.connector in covered)
+
+    def do_shutdown(self):
+        if self.events:
+            self.events.force_exit()
+        Gtk.Application.do_shutdown(self)
 
     def do_activate(self):
         self.hold()  # rester en vie meme sans ecran
@@ -227,7 +305,8 @@ class App(Gtk.Application):
         total = (max(x + w for _, x, _, w, _ in self.boxes) - left,
                  max(y + h for _, _, y, _, h in self.boxes) - top)
         for monitor, x, y, w, h in self.boxes:
-            Screen(self, monitor, (x - left, y - top), (w, h), total)
+            self.screens.append(Screen(self, monitor, (x - left, y - top), (w, h), total))
+        self.watch()
 
     def changed(self, *_):
         # laisser sway finir de reorganiser les ecrans
@@ -240,6 +319,8 @@ class App(Gtk.Application):
         if layout(self.monitors) != self.boxes:
             # se relancer : plus simple que de liberer fenetres et objets OpenGL
             # un par un, et aucune fuite de memoire possible
+            if self.events:
+                self.events.force_exit()
             os.execv(sys.executable, [sys.executable, *sys.argv])
         return GLib.SOURCE_REMOVE
 
