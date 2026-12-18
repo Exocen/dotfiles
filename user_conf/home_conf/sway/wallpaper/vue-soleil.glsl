@@ -1,19 +1,6 @@
-//!HOOK OUTPUT
-//!BIND HOOKED
-//!SAVE CIEL
-//!WIDTH HOOKED.w 4 /
-//!HEIGHT HOOKED.h 4 /
-//!DESC Ciel vu du Soleil (quart de resolution)
-
-// ORIGIN, SIZE (cet ecran) et TOTAL (tous les ecrans) : ajoutes par space-wallpaper
-
-// La source code l'heure reelle dans sa couleur (voir space-wallpaper) : tous les
-// ecrans restent synchrones, meme apres avoir ete masques
-float heure() {
-    vec3 a = floor(HOOKED_tex(vec2(0.001)).rgb * 15.0 + 0.5);
-    vec3 b = floor(HOOKED_tex(vec2(0.999, 0.001)).rgb * 15.0 + 0.5);
-    return (dot(a, vec3(1048576.0, 65536.0, 4096.0)) + dot(b, vec3(256.0, 16.0, 1.0))) / 1000.0;
-}
+// Deux passes : le fond (quart de resolution, car flou) puis la scene.
+// Fournis par space-wallpaper : T (heure en s), pos (0..1, origine en haut),
+// ORIGIN et SIZE (cet ecran), TOTAL (tous les ecrans), fond(pos) dans la scene.
 
 float hash(vec2 p) {
     // calcul entier : un hash en virgule flottante laisse des traits dans le bruit
@@ -41,10 +28,10 @@ float fbm(vec2 p) {
     return v;
 }
 
-vec4 hook() {
+vec4 image() {
     // tout ce qui bouge ici est periodique sur le cycle de l'heure : pas de saut
-    float w = 6.2831853 * heure() / 16777.216;
-    vec2 px = ORIGIN + HOOKED_pos * SIZE;
+    float w = 6.2831853 * T / 16777.216;
+    vec2 px = ORIGIN + pos * SIZE;
     vec2 q = px / 800.0;
     vec2 drift = vec2(cos(w * 10.0), sin(w * 10.0)) * 0.35;
 
@@ -66,18 +53,7 @@ vec4 hook() {
     return vec4(col, 1.0);
 }
 
-//!HOOK OUTPUT
-//!BIND HOOKED
-//!BIND CIEL
-//!DESC Planetes vues du Soleil
-
-// La source code l'heure reelle dans sa couleur (voir space-wallpaper) : tous les
-// ecrans restent synchrones, meme apres avoir ete masques
-float heure() {
-    vec3 a = floor(HOOKED_tex(vec2(0.001)).rgb * 15.0 + 0.5);
-    vec3 b = floor(HOOKED_tex(vec2(0.999, 0.001)).rgb * 15.0 + 0.5);
-    return (dot(a, vec3(1048576.0, 65536.0, 4096.0)) + dot(b, vec3(256.0, 16.0, 1.0))) / 1000.0;
-}
+//--- scene ---
 
 float hash(vec2 p) {
     // calcul entier : un hash en virgule flottante laisse des traits dans le bruit
@@ -120,7 +96,7 @@ vec3 stars(vec2 px, float cell, float density, float radius, float speed, float 
 }
 
 const float TAU = 6.2831853;
-const float CYCLE = 16777.216;  // duree de la boucle de heure(), en secondes
+const float CYCLE = 16777.216;  // duree de la boucle de T, en secondes
 
 struct Planet {
     float turns;  // tours d'orbite par cycle (entier : pas de saut au rebouclage)
@@ -264,11 +240,11 @@ vec3 belt(vec3 col, vec2 px, float w) {
     return col;
 }
 
-vec4 hook() {
-    float t = heure();
+vec4 image() {
+    float t = T;
     float w = TAU * t / CYCLE;
-    vec2 px = ORIGIN + HOOKED_pos * SIZE;
-    vec3 col = CIEL_tex(HOOKED_pos).rgb;
+    vec2 px = ORIGIN + pos * SIZE;
+    vec3 col = fond(pos).rgb;
 
     // etoiles fixes, elles scintillent seulement
     col += stars(px, 23.0, 0.20, 0.8, 0.0, t) * 0.55;

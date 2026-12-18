@@ -1,19 +1,6 @@
-//!HOOK OUTPUT
-//!BIND HOOKED
-//!SAVE NEBULA
-//!WIDTH HOOKED.w 4 /
-//!HEIGHT HOOKED.h 4 /
-//!DESC Nebuleuse multicolore (quart de resolution : elle est floue, 16x moins couteux)
-
-// ORIGIN, SIZE (cet ecran) et TOTAL (tous les ecrans) : ajoutes par space-wallpaper
-
-// La source code l'heure reelle dans sa couleur (voir space-wallpaper) : tous les
-// ecrans restent synchrones, meme apres avoir ete masques
-float heure() {
-    vec3 a = floor(HOOKED_tex(vec2(0.001)).rgb * 15.0 + 0.5);
-    vec3 b = floor(HOOKED_tex(vec2(0.999, 0.001)).rgb * 15.0 + 0.5);
-    return (dot(a, vec3(1048576.0, 65536.0, 4096.0)) + dot(b, vec3(256.0, 16.0, 1.0))) / 1000.0;
-}
+// Deux passes : le fond (quart de resolution, car flou) puis la scene.
+// Fournis par space-wallpaper : T (heure en s), pos (0..1, origine en haut),
+// ORIGIN et SIZE (cet ecran), TOTAL (tous les ecrans), fond(pos) dans la scene.
 
 float hash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -38,9 +25,9 @@ float fbm(vec2 p) {
     return v;
 }
 
-vec4 hook() {
-    float t = heure();
-    vec2 px = ORIGIN + HOOKED_pos * SIZE;
+vec4 image() {
+    float t = T;
+    vec2 px = ORIGIN + pos * SIZE;
     vec2 q = px / 800.0;
 
     vec2 warp = vec2(fbm(q + vec2(0.0, t * 0.006)), fbm(q + vec2(5.2, 1.3) - vec2(t * 0.005, 0.0)));
@@ -57,18 +44,7 @@ vec4 hook() {
     return vec4(col, 1.0);
 }
 
-//!HOOK OUTPUT
-//!BIND HOOKED
-//!BIND NEBULA
-//!DESC Systeme solaire, etoiles, etoiles filantes
-
-// La source code l'heure reelle dans sa couleur (voir space-wallpaper) : tous les
-// ecrans restent synchrones, meme apres avoir ete masques
-float heure() {
-    vec3 a = floor(HOOKED_tex(vec2(0.001)).rgb * 15.0 + 0.5);
-    vec3 b = floor(HOOKED_tex(vec2(0.999, 0.001)).rgb * 15.0 + 0.5);
-    return (dot(a, vec3(1048576.0, 65536.0, 4096.0)) + dot(b, vec3(256.0, 16.0, 1.0))) / 1000.0;
-}
+//--- scene ---
 
 float hash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -242,10 +218,10 @@ vec3 sun(vec3 col, vec2 px, float t) {
     return col;
 }
 
-vec4 hook() {
-    float t = heure();
-    vec2 px = ORIGIN + HOOKED_pos * SIZE;
-    vec3 col = NEBULA_tex(HOOKED_pos).rgb;
+vec4 image() {
+    float t = T;
+    vec2 px = ORIGIN + pos * SIZE;
+    vec3 col = fond(pos).rgb;
 
     col += stars(px, 23.0, 0.20, 0.8, 1.0, t) * 0.55;
     col += stars(px + 311.0, 67.0, 0.22, 1.3, 2.5, t) * 0.85;

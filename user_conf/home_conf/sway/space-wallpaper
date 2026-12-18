@@ -1,77 +1,241 @@
-#!/usr/bin/env bash
-# Fond d'ecran spatial anime (mpvpaper + shader), etendu sur tous les ecrans actifs.
-# Relance les instances quand la disposition des ecrans change.
-# Usage : space-wallpaper [vue-soleil|solaire|nebuleuse]  (remplace le fond en cours)
+#!/usr/bin/python3
+"""Fond d'ecran spatial anime (shaders), etendu sur tous les ecrans.
 
-shader="$(dirname "$(readlink -f "$0")")/wallpaper/${1:-vue-soleil}.glsl"
-[ -f "$shader" ] || { echo "Theme inconnu : $1" >&2; exit 1; }
-# Depuis un terminal : se detacher, pour le rendre et survivre a sa fermeture
-[ -t 0 ] && exec setsid -f "$0" "$@" </dev/null >/dev/null 2>&1
+Usage : space-wallpaper [vue-soleil|solaire|nebuleuse]  (remplace le fond en cours)
+Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl
+"""
+import ctypes
+import fcntl
+import logging
+import os
+import signal
+import sys
+import time
 
-run="${XDG_RUNTIME_DIR:?}/space-wallpaper"
-mkdir -p "$run"
+FPS = 30
+CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
 
-# Une seule instance : la nouvelle arrete l'ancienne puis prend sa place
-old=$(cat "$run/pid" 2>/dev/null)
-if [ -n "$old" ] && grep -qa space-wallpaper "/proc/$old/cmdline" 2>/dev/null; then
-    kill "$old"
-fi
-exec 9>"$run/lock"
-flock -w 5 9 || exit 1
-echo $$ >"$run/pid"
+# --- Demarrage : theme, detachement du terminal, instance unique -------------
 
-pids=()
-stop() {
-    [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null && wait "${pids[@]}" 2>/dev/null
-    pids=()
+theme = sys.argv[1] if len(sys.argv) > 1 else "vue-soleil"
+here = os.path.dirname(os.path.realpath(__file__))
+path = os.path.join(here, "wallpaper", theme + ".glsl")
+if not os.path.isfile(path):
+    sys.exit(f"Theme inconnu : {theme}")
+
+run = os.path.join(os.environ["XDG_RUNTIME_DIR"], "space-wallpaper")
+os.makedirs(run, exist_ok=True)
+
+if os.isatty(0):  # lance d'un terminal : le rendre et survivre a sa fermeture
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    null = os.open(os.devnull, os.O_RDWR)
+    log = os.open(os.path.join(run, "log"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.dup2(null, 0)
+    os.dup2(log, 1)
+    os.dup2(log, 2)
+
+# La nouvelle instance arrete l'ancienne puis prend sa place
+pidfile = os.path.join(run, "pid")
+try:
+    old = int(open(pidfile).read())
+    with open(f"/proc/{old}/cmdline", "rb") as f:
+        if old != os.getpid() and b"space-wallpaper" in f.read():
+            os.kill(old, signal.SIGTERM)
+except (OSError, ValueError):
+    pass
+lock = open(os.path.join(run, "lock"), "w")
+for attempt in range(50):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        time.sleep(0.1)
+else:
+    sys.exit("Une autre instance ne s'arrete pas")
+with open(pidfile, "w") as f:
+    f.write(str(os.getpid()))
+
+# gtk4-layer-shell doit etre charge avant la bibliotheque wayland
+ctypes.CDLL("libgtk4-layer-shell.so")
+os.environ["PYOPENGL_PLATFORM"] = "egl"
+os.environ["GSK_RENDERER"] = "gl"  # moitie moins de GPU que le moteur par defaut
+# PyOpenGL signale l absence de numpy, dont on ne se sert pas
+logging.getLogger("OpenGL").setLevel(logging.ERROR)
+
+import gi  # noqa: E402
+
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gtk4LayerShell", "1.0")
+from gi.repository import Gdk, GLib, GLibUnix, Gtk  # noqa: E402
+from gi.repository import Gtk4LayerShell as Layer  # noqa: E402
+from OpenGL import GL  # noqa: E402
+from OpenGL.GL import shaders  # noqa: E402
+
+# --- Shaders -----------------------------------------------------------------
+
+VERTEX = """#version 330 core
+void main() {  // un triangle qui couvre l'ecran
+    gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0);
 }
-
-# Une ligne par ecran actif : nom x y largeur hauteur largeur_totale hauteur_totale
-layout() {
-    swaymsg -t get_outputs -r | jq -r '
-        [.[] | select(.active)]
-        | (map(.rect.x) | min) as $x0 | (map(.rect.y) | min) as $y0
-        | ((map(.rect.x + .rect.width) | max) - $x0) as $w
-        | ((map(.rect.y + .rect.height) | max) - $y0) as $h
-        | .[] | "\(.name) \(.rect.x - $x0) \(.rect.y - $y0) \(.rect.width) \(.rect.height) \($w) \($h)"'
+"""
+HEADER = """#version 330 core
+uniform float T;
+uniform vec2 ORIGIN, SIZE, TOTAL, resolution;
+uniform sampler2D texture_fond;
+out vec4 couleur;
+vec2 pos;
+vec3 fond(vec2 p) { return texture(texture_fond, vec2(p.x, 1.0 - p.y)).rgb; }
+"""
+FOOTER = """
+void main() {
+    pos = vec2(gl_FragCoord.x, resolution.y - gl_FragCoord.y) / resolution;
+    couleur = image();
 }
+"""
+passes = open(path).read().split("//--- scene ---\n")
 
-# Image 2x2 qui code l'heure en ms, modulo 2^24 (boucle en 4 h 40) : 6 chiffres de
-# 4 bits, 3 dans la colonne gauche et 3 dans la droite. Ne pas passer a 8 bits par
-# canal : mpv decale certaines valeurs de 1 (a-coups de 256 ms).
-# realtime : une image a la fois, au rythme reel (sinon gels et a-coups).
-# L'heure est figee dans le pts de l'image (T) : identique pour les 3 canaux.
-digit() { echo "17*mod(floor(floor(T*1000)/pow(16,$1-3*X)),16)"; }
-source="av://lavfi:color=s=2x2:r=30,realtime,settb=AVTB,setpts=RTCTIME,format=gbrp,geq=r='$(digit 5)':g='$(digit 4)':b='$(digit 3)',setpts=N/(30*TB)"
 
-current=''
-apply() {
-    local new name x y w h tw th
-    new=$(layout)
-    [ "$new" = "$current" ] && return
-    current=$new
-    stop
-    [ -z "$new" ] && return
-    while read -r name x y w h tw th; do
-        # Les #define doivent suivre l'en-tete //! du shader
-        sed "/^\/\/!DESC/a\\
-#define ORIGIN vec2($x.0, $y.0)\\
-#define SIZE vec2($w.0, $h.0)\\
-#define TOTAL vec2($tw.0, $th.0)" "$shader" >"$run/$name.glsl"
-        mpvpaper \
-            -o "no-audio quiet keepaspect=no hwdec=no dither=no scale=nearest glsl-shaders=$run/$name.glsl" \
-            "$name" "$source" >"$run/$name.log" 2>&1 9>&- &
-        pids+=($!)
-    done <<<"$new"
-}
+# --- Une fenetre de fond par ecran --------------------------------------------
 
-exec 3< <(exec swaymsg -t subscribe -m '["output"]' 9>&-)
-subscriber=$!
-trap 'stop; kill "$subscriber" 2>/dev/null' EXIT
-trap 'exit 0' INT TERM HUP
+class Screen(Gtk.Window):
+    def __init__(self, app, monitor, origin, size, total):
+        super().__init__(application=app)
+        self.geometry = {"ORIGIN": origin, "SIZE": size, "TOTAL": total}
+        self.programs = None
+        self.frame = None
 
-apply
-while read -r _ <&3; do
-    sleep 1 # laisse sway finir de reorganiser les ecrans
-    apply
-done
+        Layer.init_for_window(self)
+        Layer.set_namespace(self, "space-wallpaper")
+        Layer.set_monitor(self, monitor)
+        Layer.set_layer(self, Layer.Layer.BACKGROUND)
+        for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
+            Layer.set_anchor(self, edge, True)
+        Layer.set_exclusive_zone(self, -1)  # passe aussi sous la barre
+
+        self.area = Gtk.GLArea()
+        self.area.set_allowed_apis(Gdk.GLAPI.GL)
+        self.area.set_auto_render(False)
+        self.area.connect("realize", self.setup)
+        self.area.connect("render", self.render)
+        self.area.add_tick_callback(self.tick)
+        self.set_child(self.area)
+        self.present()
+
+    def setup(self, area):
+        area.make_current()
+        if area.get_error():
+            sys.exit(f"OpenGL : {area.get_error().message}")
+        self.vao = GL.glGenVertexArrays(1)
+        GL.glBindVertexArray(self.vao)
+        vertex = shaders.compileShader(VERTEX, GL.GL_VERTEX_SHADER)
+        self.programs = [
+            shaders.compileProgram(
+                vertex,
+                shaders.compileShader(HEADER + body + FOOTER, GL.GL_FRAGMENT_SHADER),
+                validate=False,
+            )
+            for body in passes
+        ]
+        self.texture = GL.glGenTextures(1)
+        self.fbo = GL.glGenFramebuffers(1)
+        self.sky_size = None
+
+    def tick(self, _widget, clock):
+        # appele a chaque rafraichissement tant que le fond est visible (rien sinon) ;
+        # l'heure du rafraichissement est commune a tous les ecrans
+        now = clock.get_frame_time() / 1e6
+        frame = int(now * FPS)
+        if frame != self.frame:
+            self.frame = frame
+            self.now = now % CYCLE
+            self.area.queue_render()
+        return GLib.SOURCE_CONTINUE
+
+    def draw(self, program, width, height):
+        GL.glViewport(0, 0, width, height)
+        GL.glUseProgram(program)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "T"), self.now)
+        GL.glUniform2f(GL.glGetUniformLocation(program, "resolution"), width, height)
+        for name, value in self.geometry.items():
+            GL.glUniform2f(GL.glGetUniformLocation(program, name), *value)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
+
+    def render(self, area, _context):
+        if not self.programs or self.frame is None:
+            return False
+        screen = GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING)
+        width, height = (int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)[2:])
+        sky = (max(width // 4, 1), max(height // 4, 1))
+        GL.glBindVertexArray(self.vao)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
+        if sky != self.sky_size:
+            self.sky_size = sky
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA16F, *sky, 0,
+                            GL.GL_RGBA, GL.GL_FLOAT, None)
+            for key, value in ((GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR),
+                               (GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR),
+                               (GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE),
+                               (GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)):
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, key, value)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)  # pas lue pendant qu'on y dessine
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.fbo)
+        GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                                  GL.GL_TEXTURE_2D, self.texture, 0)
+        self.draw(self.programs[0], *sky)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, screen)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
+        self.draw(self.programs[1], width, height)
+        return True
+
+
+# --- Disposition des ecrans ----------------------------------------------------
+
+def layout(monitors):
+    """Ecrans actifs : (ecran, x, y, largeur, hauteur)."""
+    boxes = [(m, m.get_geometry()) for m in monitors]
+    return [(m, g.x, g.y, g.width, g.height) for m, g in boxes if g.width and g.height]
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__()
+        self.pending = None
+
+    def do_activate(self):
+        self.hold()  # rester en vie meme sans ecran
+        self.monitors = Gdk.Display.get_default().get_monitors()
+        self.monitors.connect("items-changed", self.changed)
+        for monitor in self.monitors:
+            monitor.connect("notify::geometry", self.changed)
+        self.boxes = layout(self.monitors)
+        if not self.boxes:
+            return
+        left = min(x for _, x, _, _, _ in self.boxes)
+        top = min(y for _, _, y, _, _ in self.boxes)
+        total = (max(x + w for _, x, _, w, _ in self.boxes) - left,
+                 max(y + h for _, _, y, _, h in self.boxes) - top)
+        for monitor, x, y, w, h in self.boxes:
+            Screen(self, monitor, (x - left, y - top), (w, h), total)
+
+    def changed(self, *_):
+        # laisser sway finir de reorganiser les ecrans
+        if self.pending:
+            GLib.source_remove(self.pending)
+        self.pending = GLib.timeout_add(500, self.restart)
+
+    def restart(self):
+        self.pending = None
+        if layout(self.monitors) != self.boxes:
+            # se relancer : plus simple que de liberer fenetres et objets OpenGL
+            # un par un, et aucune fuite de memoire possible
+            os.execv(sys.executable, [sys.executable, *sys.argv])
+        return GLib.SOURCE_REMOVE
+
+
+app = App()
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    GLibUnix.signal_add(GLib.PRIORITY_HIGH, sig, lambda *_: app.quit())
+app.run()
