@@ -13,7 +13,7 @@ wayland sway xorg-xwayland qt5-wayland xdg-desktop-portal-wlr
 # Status Bar
 waybar
 # Menu, notifications, idle managment, clipboard manager, background, virtual keyboard
-rofi dunst swayidle cliphist swaybg squeekboard
+rofi dunst swayidle cliphist swaybg mpvpaper squeekboard
 # WM Theme
 gnome-themes-extra
 # Brightness

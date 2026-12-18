@@ -35,6 +35,8 @@ exec swaymsg "focus output $OUTPUT1"
 
 # NO Background
 swaybg_command -
+# Animated wallpaper (theme: vue-soleil, solaire or nebuleuse)
+exec "$CONFIG/space-wallpaper vue-soleil"
 
 # Sway Cheat Sheet
 exec "$CONFIG/sway-tuto"

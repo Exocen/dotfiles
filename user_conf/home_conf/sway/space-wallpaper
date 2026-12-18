@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Fond d'ecran spatial anime (mpvpaper + shader), etendu sur tous les ecrans actifs.
+# Relance les instances quand la disposition des ecrans change.
+# Usage : space-wallpaper [vue-soleil|solaire|nebuleuse]  (remplace le fond en cours)
+
+shader="$(dirname "$(readlink -f "$0")")/wallpaper/${1:-vue-soleil}.glsl"
+[ -f "$shader" ] || { echo "Theme inconnu : $1" >&2; exit 1; }
+# Depuis un terminal : se detacher, pour le rendre et survivre a sa fermeture
+[ -t 0 ] && exec setsid -f "$0" "$@" </dev/null >/dev/null 2>&1
+
+run="${XDG_RUNTIME_DIR:?}/space-wallpaper"
+mkdir -p "$run"
+
+# Une seule instance : la nouvelle arrete l'ancienne puis prend sa place
+old=$(cat "$run/pid" 2>/dev/null)
+if [ -n "$old" ] && grep -qa space-wallpaper "/proc/$old/cmdline" 2>/dev/null; then
+    kill "$old"
+fi
+exec 9>"$run/lock"
+flock -w 5 9 || exit 1
+echo $$ >"$run/pid"
+
+pids=()
+stop() {
+    [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null && wait "${pids[@]}" 2>/dev/null
+    pids=()
+}
+
+# Une ligne par ecran actif : nom x y largeur hauteur largeur_totale hauteur_totale
+layout() {
+    swaymsg -t get_outputs -r | jq -r '
+        [.[] | select(.active)]
+        | (map(.rect.x) | min) as $x0 | (map(.rect.y) | min) as $y0
+        | ((map(.rect.x + .rect.width) | max) - $x0) as $w
+        | ((map(.rect.y + .rect.height) | max) - $y0) as $h
+        | .[] | "\(.name) \(.rect.x - $x0) \(.rect.y - $y0) \(.rect.width) \(.rect.height) \($w) \($h)"'
+}
+
+# Image 2x2 dont la couleur vaut l'heure en ms, modulo 2^24 (boucle en 4 h 40).
+# realtime : une image a la fois, au rythme reel (sinon gels et a-coups).
+# L'heure est figee dans le pts de l'image (T) : identique pour les 3 canaux.
+n='floor(T*1000)'
+source="av://lavfi:color=s=2x2:r=30,realtime,settb=AVTB,setpts=RTCTIME,format=gbrp,geq=r='mod(floor($n/65536),256)':g='mod(floor($n/256),256)':b='mod($n,256)',setpts=N/(30*TB)"
+
+current=''
+apply() {
+    local new name x y w h tw th
+    new=$(layout)
+    [ "$new" = "$current" ] && return
+    current=$new
+    stop
+    [ -z "$new" ] && return
+    while read -r name x y w h tw th; do
+        # Les #define doivent suivre l'en-tete //! du shader
+        sed "/^\/\/!DESC/a\\
+#define ORIGIN vec2($x.0, $y.0)\\
+#define SIZE vec2($w.0, $h.0)\\
+#define TOTAL vec2($tw.0, $th.0)" "$shader" >"$run/$name.glsl"
+        mpvpaper \
+            -o "no-audio quiet keepaspect=no hwdec=no dither=no glsl-shaders=$run/$name.glsl" \
+            "$name" "$source" >"$run/$name.log" 2>&1 9>&- &
+        pids+=($!)
+    done <<<"$new"
+}
+
+exec 3< <(exec swaymsg -t subscribe -m '["output"]' 9>&-)
+subscriber=$!
+trap 'stop; kill "$subscriber" 2>/dev/null' EXIT
+trap 'exit 0' INT TERM HUP
+
+apply
+while read -r _ <&3; do
+    sleep 1 # laisse sway finir de reorganiser les ecrans
+    apply
+done
