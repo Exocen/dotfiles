@@ -105,6 +105,13 @@
         "tooltip": true
     },
 
+    "custom/claude-usage": {
+        "exec": "~/.config/waybar/claude-usage",
+        "return-type": "json",
+        "tooltip": true,
+        "interval": 10
+    },
+
     "custom/disk-use": {
         "exec": "~/.config/waybar/disk-use",
         "return-type": "json",

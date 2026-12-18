@@ -51,6 +51,7 @@
         "memory",
         "custom/temp-by-name-cpu",
         "custom/temp-by-name-gpu",
+        "custom/claude-usage",
         "custom/pacman-status",
         "pulseaudio",
         "custom/bluetooth-battery-headset",

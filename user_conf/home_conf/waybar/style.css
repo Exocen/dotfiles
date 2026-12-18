@@ -60,6 +60,7 @@ tooltip label {
 #tray,
 #custom-iostat,
 #custom-disk-use,
+#custom-claude-usage,
 #custom-temp-by-name-cpu,
 #custom-temp-by-name-gpu,
 #custom-bluetooth-battery-headset,
@@ -83,8 +84,8 @@ tooltip label {
  * Module styles
  * -------------------------------------------------------------------------- */
 
-/* Thresholds of the custom modules returning a "class" (iostat, disk-use) */
-#custom-iostat.warning, #custom-disk-use.warning {
+/* Thresholds of the custom modules returning a "class" (iostat, disk-use, claude-usage) */
+#custom-iostat.warning, #custom-disk-use.warning, #custom-claude-usage.warning {
     color: #FFA500;
 }
 
@@ -92,7 +93,7 @@ tooltip label {
     color: #FF5D00;
 }
 
-#custom-iostat.critical, #custom-disk-use.critical {
+#custom-iostat.critical, #custom-disk-use.critical, #custom-claude-usage.critical {
     color: #FF0000;
 }
 

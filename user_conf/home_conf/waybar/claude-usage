@@ -1,0 +1,58 @@
+#!/bin/bash
+# Waybar module: Claude subscription usage, "5 h window / week".
+# No network nor token: reads the cache written by the Claude Code statusline
+# (~/.claude/rate-cache.json), so it only moves while Claude Code is running.
+# Every open session rewrites that cache with its own last known values: usage
+# only grows within a window, so the highest value of the latest one is kept.
+
+cache=$HOME/.claude/rate-cache.json
+state=${XDG_RUNTIME_DIR:-/tmp}/waybar/claude-usage
+
+hide() {
+    echo '{"text": "", "tooltip": ""}'
+    exit 0
+}
+
+values=$(jq -r '[.r5, .r5_resets_at, .r7, .r7_resets_at, .ts] | map(. // 0 | tonumber? // 0 | floor) | join(" ")' "$cache" 2>/dev/null) || hide
+read -r r5 r5_reset r7 r7_reset ts <<<"$values"
+[ -n "$ts" ] || hide
+
+old_r5=0 old_r5_reset=0 old_r7=0 old_r7_reset=0
+[ -r "$state" ] && read -r old_r5 old_r5_reset old_r7 old_r7_reset <"$state"
+
+# keep <value> <reset> <old value> <old reset>: sets pct and reset
+keep() {
+    pct=$1 reset=$2
+    if (($4 > reset || ($4 == reset && $3 > pct))); then
+        pct=$3 reset=$4
+    fi
+}
+keep "$r5" "$r5_reset" "$old_r5" "$old_r5_reset"
+r5=$pct r5_reset=$reset
+keep "$r7" "$r7_reset" "$old_r7" "$old_r7_reset"
+r7=$pct r7_reset=$reset
+
+mkdir -p "${state%/*}"
+echo "$r5 $r5_reset $r7 $r7_reset" >"$state"
+
+# A window whose reset time is past is empty again
+now=$(date +%s)
+((r5_reset > 0 && now >= r5_reset)) && r5=0 r5_reset=0
+((r7_reset > 0 && now >= r7_reset)) && r7=0 r7_reset=0
+
+max=$((r5 > r7 ? r5 : r7))
+if ((max >= 80)); then
+    class=critical
+elif ((max >= 50)); then
+    class=warning
+else
+    class=""
+fi
+
+tooltip="Session (5 h): $r5%"
+((r5_reset)) && tooltip+=", reset $(date -d "@$r5_reset" +%R)"
+tooltip+="\\rWeek: $r7%"
+((r7_reset)) && tooltip+=", reset $(date -d "@$r7_reset" '+%a %d %R')"
+tooltip+="\\rUpdated: $(date -d "@$ts" '+%a %d %R')"
+
+echo "{\"text\": \"<span font='14' color='#D97757'>󰚩 </span>$r5% / $r7%\", \"tooltip\": \"$tooltip\", \"class\": \"$class\", \"percentage\": $max}"
