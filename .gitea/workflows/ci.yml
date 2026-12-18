@@ -43,7 +43,12 @@ jobs:
         run: zsh -n user_conf/zshrc
 
       - name: Étape 5 - Sway config
-        # Parses the config without starting a session (exec lines are not run)
+        # Parses the config without starting a session (exec lines are not run).
+        # --validate still starts a backend: headless, as the container has no seat, TTY or GPU.
+        env:
+          WLR_BACKENDS: headless
+          WLR_LIBINPUT_NO_DEVICES: 1
+          WLR_RENDERER: pixman
         run: XDG_RUNTIME_DIR=$(mktemp -d) HOME=/root sway --validate --config user_conf/home_conf/sway/config
 
   check:
