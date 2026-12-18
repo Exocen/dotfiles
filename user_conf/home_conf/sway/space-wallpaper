@@ -7,7 +7,8 @@ ciel-profond (un fichier par theme dans wallpaper/)
 Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl
 
 Un ecran dont l'espace de travail visible a une fenetre non flottante ralentit
-jusqu'a l'arret, puis reaccelere quand il est decouvert. Une fois arrete :
+jusqu'a l'arret, puis reaccelere quand il est decouvert. Il reste anime si un
+terminal ghostty (transparent) y est affiche, hors plein ecran. Une fois arrete :
 sway seul continuerait a le redessiner des qu'un bout depasse (barre transparente).
 """
 import ctypes
@@ -24,6 +25,7 @@ FPS = 30
 SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
 RAMP = 2.0  # duree du ralentissement et de l'acceleration (s)
+SEE_THROUGH = {"com.mitchellh.ghostty"}  # app_id des fenetres transparentes
 
 # --- Demarrage : theme, detachement du terminal, instance unique -------------
 
@@ -260,6 +262,15 @@ def layout(monitors):
     return [(m, g.x, g.y, g.width, g.height) for m, g in boxes if g.width and g.height]
 
 
+def see_through(node):
+    """Une fenetre transparente en mosaique laisse-t-elle voir le fond ?"""
+    if node.get("fullscreen_mode") and node["type"] != "workspace":
+        return False  # sway met du noir derriere le plein ecran
+    if node.get("app_id") in SEE_THROUGH and node.get("visible"):
+        return True
+    return any(see_through(child) for child in node["nodes"])
+
+
 def covered_outputs():
     """Ecrans dont l'espace de travail visible a une fenetre non flottante."""
     tree = json.loads(subprocess.check_output(["swaymsg", "-r", "-t", "get_tree"]))
@@ -268,6 +279,7 @@ def covered_outputs():
         for output in tree["nodes"]
         for workspace in output["nodes"]
         if workspace["name"] == output.get("current_workspace") and workspace["nodes"]
+        and not see_through(workspace)
     }
 
 
