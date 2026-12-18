@@ -13,6 +13,7 @@ import sys
 import time
 
 FPS = 30
+SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
 
 # --- Demarrage : theme, detachement du terminal, instance unique -------------
@@ -141,7 +142,7 @@ class Screen(Gtk.Window):
         ]
         self.texture = GL.glGenTextures(1)
         self.fbo = GL.glGenFramebuffers(1)
-        self.sky_size = None
+        self.sky_size = self.sky_step = None
 
     def tick(self, _widget, clock):
         # appele a chaque rafraichissement tant que le fond est visible (rien sinon) ;
@@ -171,6 +172,9 @@ class Screen(Gtk.Window):
         sky = (max(width // 4, 1), max(height // 4, 1))
         GL.glBindVertexArray(self.vao)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
+        step = int(self.now * SKY_HZ)
+        stale = sky != self.sky_size or step != self.sky_step
+        self.sky_step = step
         if sky != self.sky_size:
             self.sky_size = sky
             GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA16F, *sky, 0,
@@ -180,11 +184,12 @@ class Screen(Gtk.Window):
                                (GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE),
                                (GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)):
                 GL.glTexParameteri(GL.GL_TEXTURE_2D, key, value)
-        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)  # pas lue pendant qu'on y dessine
-        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.fbo)
-        GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
-                                  GL.GL_TEXTURE_2D, self.texture, 0)
-        self.draw(self.programs[0], *sky)
+        if stale:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)  # pas lue pendant qu'on y dessine
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.fbo)
+            GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                                      GL.GL_TEXTURE_2D, self.texture, 0)
+            self.draw(self.programs[0], *sky)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, screen)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
         self.draw(self.programs[1], width, height)
