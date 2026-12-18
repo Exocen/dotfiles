@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 """Fond d'ecran spatial anime (shaders), etendu sur tous les ecrans.
 
-Usage : space-wallpaper [vue-soleil|solaire|nebuleuse]  (remplace le fond en cours)
+Usage : space-wallpaper [theme]  (remplace le fond en cours)
+Themes : vue-soleil (par defaut), solaire, nebuleuse, galaxie, orbite, aurores,
+ciel-profond (un fichier par theme dans wallpaper/)
 Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl
 """
 import ctypes
@@ -96,7 +98,9 @@ void main() {
     couleur = image();
 }
 """
-passes = open(path).read().split("//--- scene ---\n")
+with open(os.path.join(here, "wallpaper", "commun.inc")) as f:
+    common = f.read()
+passes = open(path).read().replace("//#commun\n", common).split("//--- scene ---\n")
 
 
 # --- Une fenetre de fond par ecran --------------------------------------------
