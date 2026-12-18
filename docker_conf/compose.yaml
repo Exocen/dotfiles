@@ -106,6 +106,12 @@ services:
     image: vaultwarden/server:latest-alpine
     container_name: vaultwarden
     # Healthcheck built into the image
+    # Settings saved from the /admin page (config.json) override these
+    environment:
+      # Must match the public URL, or security keys and passkeys (WebAuthn 2FA) fail
+      DOMAIN: https://vw.${DOMAIN:-localhost}
+      SIGNUPS_ALLOWED: "${VW_SIGNUPS_ALLOWED:-false}"
+      PASSWORD_HINTS_ALLOWED: "false"
     env_file:
       # Written by vaultwarden/pre-start.sh when VW_ADMIN_PASS_ENABLED=1
       - path: /docker-data/secrets/vaultwarden.env
