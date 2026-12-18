@@ -6,7 +6,8 @@ Themes : vue-soleil (par defaut), solaire, nebuleuse, galaxie, orbite, aurores,
 ciel-profond (un fichier par theme dans wallpaper/)
 Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl
 
-Un ecran dont l'espace de travail visible a une fenetre non flottante est fige :
+Un ecran dont l'espace de travail visible a une fenetre non flottante ralentit
+jusqu'a l'arret, puis reaccelere quand il est decouvert. Une fois arrete :
 sway seul continuerait a le redessiner des qu'un bout depasse (barre transparente).
 """
 import ctypes
@@ -22,6 +23,7 @@ import time
 FPS = 30
 SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
+RAMP = 2.0  # duree du ralentissement et de l'acceleration (s)
 
 # --- Demarrage : theme, detachement du terminal, instance unique -------------
 
@@ -118,6 +120,9 @@ class Screen(Gtk.Window):
         self.frame = None
         self.connector = monitor.get_connector()  # nom sway : DP-1, ...
         self.paused = False
+        self.speed = 1.0  # 0 : arrete, 1 : vitesse normale
+        self.time = None  # heure animee de cet ecran (s)
+        self.last = 0.0  # heure reelle de la derniere image
 
         Layer.init_for_window(self)
         Layer.set_namespace(self, "space-wallpaper")
@@ -158,27 +163,58 @@ class Screen(Gtk.Window):
     def tick(self, _widget, clock):
         # appele a chaque rafraichissement tant que le fond est visible (rien sinon) ;
         # l'heure du rafraichissement est commune a tous les ecrans
-        if self.paused and self.frame is not None:  # apres au moins une image
-            self.ticking = None
-            return GLib.SOURCE_REMOVE  # aucun reveil pendant la pause
-        now = clock.get_frame_time() / 1e6
-        frame = int(now * FPS)
+        real = clock.get_frame_time() / 1e6
+        frame = int(real * FPS)
         if frame != self.frame:
             self.frame = frame
-            self.now = now % CYCLE
+            self.advance(real)
             self.area.queue_render()
+        if self.paused and self.speed == 0:
+            self.ticking = None
+            return GLib.SOURCE_REMOVE  # aucun reveil pendant la pause
         return GLib.SOURCE_CONTINUE
 
+    def advance(self, real):
+        """Faire avancer l'heure de cet ecran a sa vitesse du moment."""
+        shared = real + self.get_application().shift  # commune aux ecrans
+        if self.time is None:
+            self.time, self.last = shared, real
+        step = min(real - self.last, 0.1)
+        self.last = real
+        change = step / RAMP
+        self.speed = max(self.speed - change, 0.0) if self.paused else min(self.speed + change, 1.0)
+        late = shared - self.time
+        if self.paused or self.speed < 1:
+            self.time += self.speed * step
+        elif abs(late) > RAMP:  # longtemps sans image (ecran eteint)
+            self.time = shared
+        else:  # rejoindre l'heure commune sans saut
+            self.time += step + max(-step / 2, min(late, step / 2))
+
+    def idle(self, real):
+        """En pause et plus aucune image : arrete, ou entierement cache."""
+        return self.paused and (self.ticking is None or real - self.last > 0.5)
+
     def set_paused(self, paused):
+        real = GLib.get_monotonic_time() / 1e6  # meme base que l'horloge GTK
+        stopped = self.idle(real)
         self.paused = paused
-        if not paused and self.ticking is None:
-            self.sky_step = None
+        if paused or not stopped or self.time is None:
+            return
+        # En accelerant, l'ecran prend RAMP / 2 de retard : il part avec autant
+        # d'avance pour finir a l'heure commune
+        app = self.get_application()
+        if all(other.idle(real) for other in app.screens if other is not self):
+            app.shift = self.time - RAMP / 2 - real  # repartir de l'image figee
+        self.time = real + app.shift + RAMP / 2
+        self.speed, self.last, self.sky_step = 0.0, real, None
+        if self.ticking is None:
             self.ticking = self.area.add_tick_callback(self.tick)
 
     def draw(self, program, width, height):
         GL.glViewport(0, 0, width, height)
         GL.glUseProgram(program)
-        GL.glUniform1f(GL.glGetUniformLocation(program, "T"), self.now)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "T"), self.time % CYCLE)
         GL.glUniform2f(GL.glGetUniformLocation(program, "resolution"), width, height)
         for name, value in self.geometry.items():
             GL.glUniform2f(GL.glGetUniformLocation(program, name), *value)
@@ -192,7 +228,7 @@ class Screen(Gtk.Window):
         sky = (max(width // 4, 1), max(height // 4, 1))
         GL.glBindVertexArray(self.vao)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
-        step = int(self.now * SKY_HZ)
+        step = int(self.time * SKY_HZ)
         stale = sky != self.sky_size or step != self.sky_step
         self.sky_step = step
         if sky != self.sky_size:
@@ -242,6 +278,7 @@ class App(Gtk.Application):
         self.screens = []
         self.events = None
         self.checking = False
+        self.shift = 0.0  # heure animee commune moins heure reelle
 
     def watch(self):
         """Suivre les fenetres de sway pour figer les ecrans couverts."""
