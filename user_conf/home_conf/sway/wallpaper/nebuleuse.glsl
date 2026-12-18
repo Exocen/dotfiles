@@ -10,8 +10,9 @@
 // La source code l'heure reelle dans sa couleur (voir space-wallpaper) : tous les
 // ecrans restent synchrones, meme apres avoir ete masques
 float heure() {
-    vec3 c = floor(HOOKED_tex(vec2(0.001)).rgb * 255.0 + 0.5);
-    return dot(c, vec3(65536.0, 256.0, 1.0)) / 1000.0;
+    vec3 a = floor(HOOKED_tex(vec2(0.001)).rgb * 15.0 + 0.5);
+    vec3 b = floor(HOOKED_tex(vec2(0.999, 0.001)).rgb * 15.0 + 0.5);
+    return (dot(a, vec3(1048576.0, 65536.0, 4096.0)) + dot(b, vec3(256.0, 16.0, 1.0))) / 1000.0;
 }
 
 float hash(vec2 p) {
@@ -62,8 +63,9 @@ vec4 hook() {
 // La source code l'heure reelle dans sa couleur (voir space-wallpaper) : tous les
 // ecrans restent synchrones, meme apres avoir ete masques
 float heure() {
-    vec3 c = floor(HOOKED_tex(vec2(0.001)).rgb * 255.0 + 0.5);
-    return dot(c, vec3(65536.0, 256.0, 1.0)) / 1000.0;
+    vec3 a = floor(HOOKED_tex(vec2(0.001)).rgb * 15.0 + 0.5);
+    vec3 b = floor(HOOKED_tex(vec2(0.999, 0.001)).rgb * 15.0 + 0.5);
+    return (dot(a, vec3(1048576.0, 65536.0, 4096.0)) + dot(b, vec3(256.0, 16.0, 1.0))) / 1000.0;
 }
 
 float hash(vec2 p) {

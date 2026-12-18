@@ -36,11 +36,13 @@ layout() {
         | .[] | "\(.name) \(.rect.x - $x0) \(.rect.y - $y0) \(.rect.width) \(.rect.height) \($w) \($h)"'
 }
 
-# Image 2x2 dont la couleur vaut l'heure en ms, modulo 2^24 (boucle en 4 h 40).
+# Image 2x2 qui code l'heure en ms, modulo 2^24 (boucle en 4 h 40) : 6 chiffres de
+# 4 bits, 3 dans la colonne gauche et 3 dans la droite. Ne pas passer a 8 bits par
+# canal : mpv decale certaines valeurs de 1 (a-coups de 256 ms).
 # realtime : une image a la fois, au rythme reel (sinon gels et a-coups).
 # L'heure est figee dans le pts de l'image (T) : identique pour les 3 canaux.
-n='floor(T*1000)'
-source="av://lavfi:color=s=2x2:r=30,realtime,settb=AVTB,setpts=RTCTIME,format=gbrp,geq=r='mod(floor($n/65536),256)':g='mod(floor($n/256),256)':b='mod($n,256)',setpts=N/(30*TB)"
+digit() { echo "17*mod(floor(floor(T*1000)/pow(16,$1-3*X)),16)"; }
+source="av://lavfi:color=s=2x2:r=30,realtime,settb=AVTB,setpts=RTCTIME,format=gbrp,geq=r='$(digit 5)':g='$(digit 4)':b='$(digit 3)',setpts=N/(30*TB)"
 
 current=''
 apply() {
@@ -57,7 +59,7 @@ apply() {
 #define SIZE vec2($w.0, $h.0)\\
 #define TOTAL vec2($tw.0, $th.0)" "$shader" >"$run/$name.glsl"
         mpvpaper \
-            -o "no-audio quiet keepaspect=no hwdec=no dither=no glsl-shaders=$run/$name.glsl" \
+            -o "no-audio quiet keepaspect=no hwdec=no dither=no scale=nearest glsl-shaders=$run/$name.glsl" \
             "$name" "$source" >"$run/$name.log" 2>&1 9>&- &
         pids+=($!)
     done <<<"$new"
