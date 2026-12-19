@@ -14,6 +14,8 @@ wayland sway xorg-xwayland qt5-wayland xdg-desktop-portal-wlr
 waybar
 # Menu, notifications, idle managment, clipboard manager, background, virtual keyboard
 rofi dunst swayidle cliphist swaybg squeekboard
+# Notification sounds (dunst/alert)
+sound-theme-freedesktop
 # Animated wallpaper (sway/space-wallpaper)
 python-gobject gtk4 gtk4-layer-shell python-opengl
 # WM Theme
