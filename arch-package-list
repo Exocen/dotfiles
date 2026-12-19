@@ -17,7 +17,7 @@ rofi dunst swayidle cliphist swaybg squeekboard
 # Notification sounds (dunst/alert)
 sound-theme-freedesktop
 # Animated wallpaper (sway/space-wallpaper)
-python-gobject gtk4 gtk4-layer-shell python-opengl
+python-gobject gtk4 gtk4-layer-shell python-opengl python-cairo
 # WM Theme
 gnome-themes-extra
 # Brightness

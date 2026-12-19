@@ -4,7 +4,7 @@
 Usage : space-wallpaper [theme]  (remplace le fond en cours)
 Themes : vue-soleil (par defaut), solaire, nebuleuse, galaxie, orbite, aurores,
 ciel-profond (un fichier par theme dans wallpaper/)
-Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl
+Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl python-cairo
 
 Un ecran dont l'espace de travail visible a une fenetre non flottante ralentit
 jusqu'a l'arret, puis reaccelere quand il est decouvert. Il reste anime si un
@@ -16,6 +16,8 @@ import fcntl
 import json
 import logging
 import os
+import random
+import re
 import signal
 import subprocess
 import sys
@@ -24,6 +26,7 @@ import time
 FPS = 30
 SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
+INVENTED = 100  # noms tires pour une planete inventee, avant repetition
 RAMP = 2.0  # duree du ralentissement et de l'acceleration (s)
 SEE_THROUGH = {"com.mitchellh.ghostty"}  # app_id des fenetres transparentes
 
@@ -76,6 +79,7 @@ os.environ["GSK_RENDERER"] = "gl"  # moitie moins de GPU que le moteur par defau
 # PyOpenGL signale l absence de numpy, dont on ne se sert pas
 logging.getLogger("OpenGL").setLevel(logging.ERROR)
 
+import cairo  # noqa: E402
 import gi  # noqa: E402
 
 gi.require_version("Gdk", "4.0")
@@ -96,10 +100,15 @@ void main() {  // un triangle qui couvre l'ecran
 HEADER = """#version 330 core
 uniform float T;
 uniform vec2 ORIGIN, SIZE, TOTAL, resolution;
-uniform sampler2D texture_fond;
+uniform float SEED, LOOPS;
+uniform sampler2D texture_fond, texture_noms;
 out vec4 couleur;
 vec2 pos;
 vec3 fond(vec2 p) { return texture(texture_fond, vec2(p.x, 1.0 - p.y)).rgb; }
+float nom(int i, vec2 p) {  // texte i, p dans son cadre (0..1, origine en haut)
+    if (p != clamp(p, 0.0, 1.0)) return 0.0;
+    return texture(texture_noms, vec2(p.x, (float(i) + p.y) / float(NOMS))).r;
+}
 """
 FOOTER = """
 void main() {
@@ -109,7 +118,44 @@ void main() {
 """
 with open(os.path.join(here, "wallpaper", "commun.inc")) as f:
     common = f.read()
-passes = open(path).read().replace("//#commun\n", common).split("//--- scene ---\n")
+source = open(path).read()
+
+# Tirage du lancement, garde quand le programme se relance (ecrans modifies)
+seed = float(os.environ.setdefault("SPACE_WALLPAPER_SEED", str(random.random())))
+
+
+def invented_name(rng):
+    start = "".join(rng.choice(part) for part in (
+        ("B", "D", "K", "L", "M", "N", "P", "R", "S", "T", "V", "X", "Z"), "aeiou"))
+    middle = rng.choice("lmnrstvz") + rng.choice("aeiou")
+    return start + middle + rng.choice(("", "n", "r", "s", "x", "ris", "thys", "dor"))
+
+
+# Ligne `//#noms a b *` d'un theme : textes que le shader dessine avec nom(i, p) ;
+# `*`, en dernier, ajoute INVENTED noms inventes
+found = re.search(r"^//#noms (.*)\n", source, re.M)
+names = found[1].split() if found else []
+if "*" in names:
+    rng = random.Random(seed)
+    names[names.index("*"):] = [invented_name(rng) for _ in range(INVENTED)]
+if found:  # les sources GLSL restent en ASCII
+    source = source.replace(found[0], "")
+HEADER = HEADER.replace("out vec4", f"""const int NOMS = {max(len(names), 1)}, NOMS_INVENTES = {INVENTED};
+out vec4""", 1)
+passes = source.replace("//#commun\n", common).split("//--- scene ---\n")
+
+
+def names_image():
+    """Les noms l'un sous l'autre, en cadres de 192 x 32 au double de la taille."""
+    image = cairo.ImageSurface(cairo.FORMAT_A8, 384, 64 * max(len(names), 1))
+    ctx = cairo.Context(image)
+    ctx.select_font_face("sans-serif")
+    ctx.set_font_size(40)
+    for i, name in enumerate(names):
+        ctx.move_to(192 - ctx.text_extents(name).x_advance / 2, 64 * i + 46)
+        ctx.show_text(name)
+    image.flush()
+    return image
 
 
 # --- Une fenetre de fond par ecran --------------------------------------------
@@ -158,6 +204,13 @@ class Screen(Gtk.Window):
             )
             for body in passes
         ]
+        self.names = GL.glGenTextures(1)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.names)
+        image = names_image()
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_R8, image.get_width(), image.get_height(), 0,
+                        GL.GL_RED, GL.GL_UNSIGNED_BYTE, bytes(image.get_data()))
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         self.texture = GL.glGenTextures(1)
         self.fbo = GL.glGenFramebuffers(1)
         self.sky_size = self.sky_step = None
@@ -217,6 +270,9 @@ class Screen(Gtk.Window):
         GL.glViewport(0, 0, width, height)
         GL.glUseProgram(program)
         GL.glUniform1f(GL.glGetUniformLocation(program, "T"), self.time % CYCLE)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "SEED"), seed)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "LOOPS"), self.time // CYCLE)
+        GL.glUniform1i(GL.glGetUniformLocation(program, "texture_noms"), 1)
         GL.glUniform2f(GL.glGetUniformLocation(program, "resolution"), width, height)
         for name, value in self.geometry.items():
             GL.glUniform2f(GL.glGetUniformLocation(program, name), *value)
@@ -229,6 +285,9 @@ class Screen(Gtk.Window):
         width, height = (int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)[2:])
         sky = (max(width // 4, 1), max(height // 4, 1))
         GL.glBindVertexArray(self.vao)
+        GL.glActiveTexture(GL.GL_TEXTURE1)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self.names)
+        GL.glActiveTexture(GL.GL_TEXTURE0)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
         step = int(self.time * SKY_HZ)
         stale = sky != self.sky_size or step != self.sky_step

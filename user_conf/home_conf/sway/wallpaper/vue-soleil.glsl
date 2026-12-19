@@ -1,6 +1,9 @@
 // Deux passes : le fond (quart de resolution, car flou) puis la scene.
 // Fournis par space-wallpaper : T (heure en s), pos (0..1, origine en haut),
-// ORIGIN et SIZE (cet ecran), TOTAL (tous les ecrans), fond(pos) dans la scene.
+// ORIGIN et SIZE (cet ecran), TOTAL (tous les ecrans), fond(pos) dans la scene,
+// SEED (0..1, tire a chaque lancement), LOOPS (rebouclages de T), nom(i, p) : texte i
+// de la ligne ci-dessous (`*` : NOMS_INVENTES noms inventes).
+//#noms Mercure Vénus Terre Mars Jupiter Saturne Uranus Neptune *
 
 float hash(vec2 p) {
     // calcul entier : un hash en virgule flottante laisse des traits dans le bruit
@@ -110,7 +113,22 @@ struct Planet {
     float spin;   // rotation sur soi-meme par cycle, negatif = retrograde
 };
 
+// La planete 8 change a chaque passage, quand elle est hors champ. Sa vitesse reste
+// fixe : c'est elle qui determine le numero du passage.
+const float GUEST_TURNS = 23.0;
+float guestPass;  // numero du passage en cours, calcule dans image()
+
+// Tirage numero k de ce passage, entre a et b
+float rnd(float k, float a, float b) { return mix(a, b, hash(vec2(SEED + guestPass, k))); }
+float rndSign(float k) { return rnd(k, 0.0, 1.0) < 0.5 ? -1.0 : 1.0; }
+vec3 rndColor(float k) { return 0.5 + 0.5 * cos(rnd(k, 0.0, TAU) + vec3(0.0, 2.1, 4.2)); }
+bool rndRings() { return rnd(12.0, 0.0, 1.0) < 0.5; }
+
 Planet planetData(int i) {
+    if (i == 8) return Planet(GUEST_TURNS, TAU * SEED, rnd(3.0, 0.05, 0.30),
+                              rnd(4.0, 0.0, TAU), 0.0, rnd(6.0, 30.0, 120.0),
+                              rnd(7.0, -0.7, 0.7), rndSign(8.0) * rnd(9.0, 0.12, 0.45),
+                              rndSign(10.0) * floor(rnd(11.0, 150.0, 900.0)));
     if (i == 0) return Planet(84.0, 0.3, 0.30, 0.4, 0.206, 24.0, 0.02, 0.10, 200.0);    // Mercure
     if (i == 1) return Planet(47.0, 2.1, 0.15, 2.0, 0.007, 44.0, 0.05, -0.45, -125.0);  // Venus
     if (i == 2) return Planet(30.0, 4.0, 0.08, 4.4, 0.017, 50.0, -0.41, 0.35, 450.0);   // Terre
@@ -127,6 +145,9 @@ float pano() {
     return max(2.2 * TOTAL.x, 5.0 * TOTAL.y);
 }
 
+// Angle du milieu de la partie hors champ, ou la planete 8 change
+float hidden() { return TAU * 0.5 * (TOTAL.x / pano() + 1.0); }
+
 // Ecart horizontal le plus court : le panorama fait le tour (360 degres)
 float wrapx(float dx) {
     return mod(dx + 0.5 * pano(), pano()) - 0.5 * pano();
@@ -134,6 +155,17 @@ float wrapx(float dx) {
 
 vec3 surface(int i, vec3 n, float lon) {
     vec2 m = vec2(lon * 2.0, n.y * 3.0);
+    if (i == 8) {
+        vec3 dark = rndColor(20.0) * 0.45, light = mix(rndColor(21.0), vec3(1.0), 0.35);
+        float kind = rnd(22.0, 0.0, 3.0);
+        m += rnd(23.0, 0.0, 50.0);
+        if (kind < 1.0)  // gazeuse
+            return mix(dark, light, sin(n.y * rnd(24.0, 8.0, 20.0) + 2.5 * fbm(m)) * 0.5 + 0.5);
+        if (kind < 2.0)  // voilee de nuages
+            return mix(dark, light, smoothstep(0.2, 0.8, fbm(m + 2.0 * fbm(m))));
+        vec3 c = mix(dark, light, smoothstep(0.48, 0.56, fbm(m * 1.3)));  // oceans, poles
+        return mix(c, vec3(0.95), smoothstep(0.80, 0.90, abs(n.y)));
+    }
     if (i == 0) return mix(vec3(0.25, 0.23, 0.22), vec3(0.70, 0.66, 0.61), fbm(m * 2.5));
     if (i == 1) return mix(vec3(0.80, 0.50, 0.18), vec3(1.0, 0.90, 0.62), fbm(m + 2.0 * fbm(m)));
     if (i == 2) {
@@ -181,14 +213,29 @@ vec3 moons(vec3 col, int i, vec2 rel, float R, bool front, float w) {
         col = moon(col, rel, R, 2.95, 0.085, 175.0, -0.05, vec3(0.45, 0.42, 0.40), front, w);
     }
     if (i == 5) col = moon(col, rel, R, 3.0, 0.09, 210.0, 0.47, vec3(0.95, 0.68, 0.30), front, w);
+    if (i == 8) {  // de 0 a 2 lunes, au-dela des anneaux
+        float count = rnd(30.0, 0.0, 3.0), roll = planetData(8).tilt;
+        if (count > 1.0) col = moon(col, rel, R, 2.6, rnd(31.0, 0.08, 0.16), floor(rnd(32.0, 250.0, 450.0)),
+                                    roll, mix(rndColor(33.0), vec3(0.8), 0.6), front, w);
+        if (count > 2.0) col = moon(col, rel, R, 3.1, rnd(34.0, 0.06, 0.12), floor(rnd(35.0, 120.0, 240.0)),
+                                    roll, mix(rndColor(36.0), vec3(0.8), 0.6), front, w);
+    }
     return col;
 }
+
+// Angle sur l'orbite : plus vite au perihelie
+float orbit(Planet P, float w) {
+    float M = w * P.turns + P.phase;
+    return M + 2.0 * P.ecc * sin(M);
+}
+
+float orbitX(float a) { return fract(a / TAU) * pano(); }
 
 vec3 planet(vec3 col, vec2 px, int i, float w) {
     Planet P = planetData(i);
     float M = w * P.turns + P.phase;
-    float a = M + 2.0 * P.ecc * sin(M);  // plus vite au perihelie
-    vec2 pos = vec2(fract(a / TAU) * pano(), TOTAL.y * (0.5 + P.incl * sin(a - P.node)));
+    float a = orbit(P, w);
+    vec2 pos = vec2(orbitX(a), TOTAL.y * (0.5 + P.incl * sin(a - P.node)));
     float R = P.radius * TOTAL.y / 1440.0 * (1.0 + 1.5 * P.ecc * cos(M));
     vec2 rel = vec2(wrapx(px.x - pos.x), px.y - pos.y);
     if (abs(rel.x) > 3.4 * R || abs(rel.y) > 3.4 * R) return col;
@@ -198,7 +245,7 @@ vec3 planet(vec3 col, vec2 px, int i, float w) {
     vec2 p = mat2(c, -s, s, c) * rel / R;  // repere de l'axe de la planete
     float d = length(p);
     if (i == 1 || i == 2 || i >= 6) {
-        vec3 halo = i == 1 ? vec3(0.9, 0.6, 0.2) : i == 6 ? vec3(0.2, 0.8, 0.8) : vec3(0.2, 0.45, 1.0);
+        vec3 halo = i == 1 ? vec3(0.9, 0.6, 0.2) : i == 6 ? vec3(0.2, 0.8, 0.8) : i == 8 ? rndColor(21.0) : vec3(0.2, 0.45, 1.0);
         col += halo * exp(-max(d - 1.0, 0.0) * 7.0) * 0.30 * step(0.98, d);
     }
     if (d < 1.05) {
@@ -207,15 +254,16 @@ vec3 planet(vec3 col, vec2 px, int i, float w) {
         n.yz = vec2(cp * n.y - sp * n.z, sp * n.y + cp * n.z);
         col = sphere(col, p, surface(i, n, atan(n.x, n.z) + w * P.spin), R);
     }
-    if (i == 5 || i == 6) {  // anneaux, dans le plan de l'equateur
+    if (i == 5 || i == 6 || (i == 8 && rndRings())) {  // anneaux, dans le plan de l'equateur
         float open_ = max(abs(sin(P.pitch)), 0.12);
         float r = length(p * vec2(1.0, 1.0 / open_));
-        float ring = i == 5
+        float ring = i != 6
             ? smoothstep(1.30, 1.38, r) * smoothstep(2.35, 2.25, r) * (0.4 + 0.6 * noise(vec2(r * 20.0, 0.5)))
               * (1.0 - 0.85 * smoothstep(1.76, 1.80, r) * smoothstep(1.92, 1.88, r))
             : exp(-pow((r - 1.75) * 22.0, 2.0)) * 0.6;
         if (p.y * P.pitch < 0.0 && d < 1.0) ring = 0.0;  // arriere cache
         vec3 tint = i == 5 ? mix(vec3(0.85, 0.68, 0.45), vec3(0.75, 0.70, 0.85), smoothstep(1.7, 2.2, r)) : vec3(0.6, 0.75, 0.8);
+        if (i == 8) tint = mix(rndColor(25.0), vec3(0.8), 0.5);
         col = mix(col, tint, ring * 0.85);
     }
     return moons(col, i, rel, R, true, w);
@@ -240,9 +288,28 @@ vec3 belt(vec3 col, vec2 px, float w) {
     return col;
 }
 
+// Noms en bas de l'ecran, chacun sous sa planete ; ceux qui se croisent s'empilent
+vec3 names(vec3 col, vec2 px, float w) {
+    float u = SIZE.y / 1440.0;
+    float up = (ORIGIN.y + SIZE.y - px.y) / u - 16.0;  // hauteur depuis le bas
+    if (up < 0.0 || up > 9.0 * 32.0) return col;
+    float x[9], row[9];
+    for (int i = 0; i < 9; i++) {
+        x[i] = orbitX(orbit(planetData(i), w));
+        row[i] = 0.0;
+        for (int j = 0; j < i; j++)
+            row[i] = max(row[i], (row[j] + 1.0) * smoothstep(250.0, 170.0, abs(wrapx(x[i] - x[j])) / u));
+        vec2 p = vec2(wrapx(px.x - x[i]) / u / 192.0 + 0.5, 1.0 - (up / 32.0 - row[i]));
+        int text = i < 8 ? i : 8 + int(mod(guestPass, float(NOMS_INVENTES)));
+        col = mix(col, vec3(0.85, 0.90, 1.0), 0.8 * nom(text, p));
+    }
+    return col;
+}
+
 vec4 image() {
     float t = T;
     float w = TAU * t / CYCLE;
+    guestPass = floor((w * GUEST_TURNS - hidden()) / TAU + SEED) + LOOPS * GUEST_TURNS + 1.0;
     vec2 px = ORIGIN + pos * SIZE;
     vec3 col = fond(pos).rgb;
 
@@ -254,7 +321,10 @@ vec4 image() {
     // des plus lointaines aux plus proches
     for (int i = 7; i >= 4; i--) col = planet(col, px, i, w);
     col = belt(col, px, w);
-    for (int i = 3; i >= 0; i--) col = planet(col, px, i, w);
+    col = planet(col, px, 3, w);
+    col = planet(col, px, 8, w);  // entre Mars et la Terre, d'apres sa vitesse
+    for (int i = 2; i >= 0; i--) col = planet(col, px, i, w);
+    col = names(col, px, w);
 
     col += (hash(px + fract(t)) - 0.5) / 255.0;
     return vec4(col, 1.0);
