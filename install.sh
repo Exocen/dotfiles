@@ -200,8 +200,10 @@ basic_install() {
 	link "$LOCAL/user_conf/zshrc" ~/.zshrc
 	git_clone https://github.com/ohmyzsh/ohmyzsh ~/.oh-my-zsh
 	link "$LOCAL/user_conf/custom.zsh-theme" ~/.oh-my-zsh/custom/themes
-	zsh_path=$(command -v zsh)
-	sudoless usermod --shell "$zsh_path" "$TARGET_USER" 1>>"$logFile" 2>&1
+	# Path from /etc/shells: pam_shells rejects logins with an unlisted one (ex: /usr/sbin/zsh)
+	zsh_path=$(grep '^/.*/zsh$' /etc/shells | tail -n 1)
+	[ -x "$zsh_path" ] &&
+		sudoless usermod --shell "$zsh_path" "$TARGET_USER" 1>>"$logFile" 2>&1
 	[ "$(grep "^$TARGET_USER:" /etc/passwd | cut -d ':' -f7)" = "$zsh_path" ]
 	is_working "Shell of $TARGET_USER changed to zsh"
 
