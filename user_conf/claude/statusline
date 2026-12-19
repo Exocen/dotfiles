@@ -1,0 +1,23 @@
+#!/bin/bash
+# Claude Code statusline: model, context and subscription usage.
+# Also caches the usage for the waybar module (home_conf/waybar/claude-usage).
+# rate_limits is only given to Pro/Max accounts, after the first API response.
+
+input=$(cat)
+cache=$HOME/.claude/rate-cache.json
+
+# Written aside then moved: waybar never reads a partial file
+if jq -e '.rate_limits | .five_hour or .seven_day' <<<"$input" >/dev/null 2>&1; then
+    tmp=$(mktemp "$cache.XXXXXX") && {
+        jq '{r5: .rate_limits.five_hour.used_percentage,
+            r5_resets_at: .rate_limits.five_hour.resets_at,
+            r7: .rate_limits.seven_day.used_percentage,
+            r7_resets_at: .rate_limits.seven_day.resets_at,
+            ts: (now | floor)}' <<<"$input" >"$tmp" && mv -f "$tmp" "$cache" || rm -f "$tmp"
+    }
+fi
+
+jq -r '[.model.display_name // "Claude",
+    (.context_window.used_percentage // empty | "ctx \(floor)%"),
+    (.rate_limits.five_hour.used_percentage // empty | "5h \(floor)%"),
+    (.rate_limits.seven_day.used_percentage // empty | "7d \(floor)%")] | join(" | ")' <<<"$input"
