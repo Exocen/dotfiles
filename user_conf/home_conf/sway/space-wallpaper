@@ -7,7 +7,8 @@ ciel-profond (un fichier par theme dans wallpaper/)
 Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl python-cairo
 
 Un ecran dont l'espace de travail visible a une fenetre non flottante ralentit
-jusqu'a l'arret, puis reaccelere quand il est decouvert. Il reste anime si un
+jusqu'a l'arret, puis reaccelere quand il est decouvert, avec un fondu depuis l'image
+figee si les autres ecrans ont avance entre-temps. Il reste anime si un
 terminal ghostty (transparent) y est affiche, hors plein ecran. Une fois arrete :
 sway seul continuerait a le redessiner des qu'un bout depasse (barre transparente).
 """
@@ -28,6 +29,8 @@ SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
 INVENTED = 100  # noms tires pour une planete inventee, avant repetition
 RAMP = 2.0  # duree du ralentissement et de l'acceleration (s)
+FADE = 2.0  # duree du fondu entre l'image figee et l'heure commune (s)
+GAP = 0.5  # sans image depuis plus longtemps : l'ecran etait cache (s)
 SEE_THROUGH = {"com.mitchellh.ghostty"}  # app_id des fenetres transparentes
 
 # --- Demarrage : theme, detachement du terminal, instance unique -------------
@@ -171,6 +174,8 @@ class Screen(Gtk.Window):
         self.speed = 1.0  # 0 : arrete, 1 : vitesse normale
         self.time = None  # heure animee de cet ecran (s)
         self.last = 0.0  # heure reelle de la derniere image
+        self.fade = 1.0  # avancement du fondu, 1 : termine
+        self.frozen = None  # (heure, fondu) de l'image figee a capturer
 
         Layer.init_for_window(self)
         Layer.set_namespace(self, "space-wallpaper")
@@ -211,8 +216,8 @@ class Screen(Gtk.Window):
                         GL.GL_RED, GL.GL_UNSIGNED_BYTE, bytes(image.get_data()))
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
-        self.texture = GL.glGenTextures(1)
-        self.fbo = GL.glGenFramebuffers(1)
+        self.texture, self.still = GL.glGenTextures(2)
+        self.fbo, self.still_fbo = GL.glGenFramebuffers(2)
         self.sky_size = self.sky_step = None
 
     def tick(self, _widget, clock):
@@ -224,7 +229,7 @@ class Screen(Gtk.Window):
             self.frame = frame
             self.advance(real)
             self.area.queue_render()
-        if self.paused and self.speed == 0:
+        if self.paused and self.speed == 0 and self.fade == 1:
             self.ticking = None
             return GLib.SOURCE_REMOVE  # aucun reveil pendant la pause
         return GLib.SOURCE_CONTINUE
@@ -234,44 +239,56 @@ class Screen(Gtk.Window):
         shared = real + self.get_application().shift  # commune aux ecrans
         if self.time is None:
             self.time, self.last = shared, real
+        if real - self.last > GAP:  # de nouveau visible
+            if self.paused:  # rester fige : set_paused(False) va suivre
+                self.speed, self.last = 0.0, real
+            else:
+                self.resume(real)
+            shared = real + self.get_application().shift
         step = min(real - self.last, 0.1)
         self.last = real
+        self.fade = min(self.fade + step / FADE, 1.0)
         change = step / RAMP
         self.speed = max(self.speed - change, 0.0) if self.paused else min(self.speed + change, 1.0)
         late = shared - self.time
         if self.paused or self.speed < 1:
             self.time += self.speed * step
-        elif abs(late) > RAMP:  # longtemps sans image (ecran eteint)
-            self.time = shared
         else:  # rejoindre l'heure commune sans saut
             self.time += step + max(-step / 2, min(late, step / 2))
 
     def idle(self, real):
-        """En pause et plus aucune image : arrete, ou entierement cache."""
-        return self.paused and (self.ticking is None or real - self.last > 0.5)
+        """Plus aucune image : arrete, ou entierement cache."""
+        return self.ticking is None or real - self.last > GAP
 
     def set_paused(self, paused):
         real = GLib.get_monotonic_time() / 1e6  # meme base que l'horloge GTK
-        stopped = self.idle(real)
+        resumed = self.paused and not paused
         self.paused = paused
-        if paused or not stopped or self.time is None:
-            return
+        if resumed and self.time is not None and self.idle(real):
+            self.resume(real)
+
+    def resume(self, real):
+        """Repartir de l'image figee, a l'arret."""
         # En accelerant, l'ecran prend RAMP / 2 de retard : il part avec autant
         # d'avance pour finir a l'heure commune
         app = self.get_application()
         if all(other.idle(real) for other in app.screens if other is not self):
-            app.shift = self.time - RAMP / 2 - real  # repartir de l'image figee
-        self.time = real + app.shift + RAMP / 2
-        self.speed, self.last, self.sky_step = 0.0, real, None
+            app.shift = self.time - RAMP / 2 - real  # aucun autre a rejoindre
+        target = real + app.shift + RAMP / 2
+        if abs(target - self.time) > 0.05:
+            if self.frozen is None:  # sinon l'image affichee n'a pas change
+                self.frozen = self.time, self.fade
+            self.fade = 0.0
+        self.time, self.speed, self.last = target, 0.0, real
         if self.ticking is None:
             self.ticking = self.area.add_tick_callback(self.tick)
 
-    def draw(self, program, width, height):
+    def draw(self, program, moment, width, height):
         GL.glViewport(0, 0, width, height)
         GL.glUseProgram(program)
-        GL.glUniform1f(GL.glGetUniformLocation(program, "T"), self.time % CYCLE)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "T"), moment % CYCLE)
         GL.glUniform1f(GL.glGetUniformLocation(program, "SEED"), seed)
-        GL.glUniform1f(GL.glGetUniformLocation(program, "LOOPS"), self.time // CYCLE)
+        GL.glUniform1f(GL.glGetUniformLocation(program, "LOOPS"), moment // CYCLE)
         GL.glUniform1i(GL.glGetUniformLocation(program, "texture_noms"), 1)
         GL.glUniform2f(GL.glGetUniformLocation(program, "resolution"), width, height)
         for name, value in self.geometry.items():
@@ -283,13 +300,34 @@ class Screen(Gtk.Window):
             return False
         screen = GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING)
         width, height = (int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)[2:])
+        if self.frozen is not None:  # redessiner l'image figee et la garder
+            self.paint(screen, *self.frozen, width, height)
+            self.frozen = None
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.still)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, width, height, 0,
+                            GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+            GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, self.still_fbo)
+            GL.glFramebufferTexture2D(GL.GL_DRAW_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                                      GL.GL_TEXTURE_2D, self.still, 0)
+            self.copy(screen, self.still_fbo, width, height)
+        self.paint(screen, self.time, self.fade, width, height)
+        return True
+
+    def copy(self, source, target, width, height):
+        GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, source)
+        GL.glBindFramebuffer(GL.GL_DRAW_FRAMEBUFFER, target)
+        GL.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                             GL.GL_COLOR_BUFFER_BIT, GL.GL_NEAREST)
+
+    def paint(self, screen, moment, fade, width, height):
+        """Dessiner l'heure `moment`, en fondu sur l'image figee si fade < 1."""
         sky = (max(width // 4, 1), max(height // 4, 1))
         GL.glBindVertexArray(self.vao)
         GL.glActiveTexture(GL.GL_TEXTURE1)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.names)
         GL.glActiveTexture(GL.GL_TEXTURE0)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
-        step = int(self.time * SKY_HZ)
+        step = int(moment * SKY_HZ)
         stale = sky != self.sky_size or step != self.sky_step
         self.sky_step = step
         if sky != self.sky_size:
@@ -306,11 +344,16 @@ class Screen(Gtk.Window):
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.fbo)
             GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
                                       GL.GL_TEXTURE_2D, self.texture, 0)
-            self.draw(self.programs[0], *sky)
+            self.draw(self.programs[0], moment, *sky)
+        if fade < 1:
+            self.copy(self.still_fbo, screen, width, height)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendColor(0, 0, 0, fade * fade * (3 - 2 * fade))
+            GL.glBlendFunc(GL.GL_CONSTANT_ALPHA, GL.GL_ONE_MINUS_CONSTANT_ALPHA)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, screen)
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.texture)
-        self.draw(self.programs[1], width, height)
-        return True
+        self.draw(self.programs[1], moment, width, height)
+        GL.glDisable(GL.GL_BLEND)
 
 
 # --- Disposition des ecrans ----------------------------------------------------
