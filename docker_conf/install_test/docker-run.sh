@@ -13,7 +13,8 @@ REPO=$(readlink -f "$LOCAL/../..")
 imgs=("debian" "ubuntu" "fedora" "alpine" "archlinux" "opensuse/tumbleweed" "almalinux")
 DEV=false
 WORK=$(mktemp -d -p /dev/shm/)
-trap 'rm -rf "$WORK"' EXIT
+# Suffix per run: a leftover or concurrent run can't conflict with this one
+RUN_ID=$$
 
 if [ "$1" = "--dev" ]; then
 	DEV=true
@@ -29,6 +30,18 @@ fi
 name_of() {
 	echo "$1" | tr ":/" _
 }
+
+cleanup() {
+	# After a Ctrl-C the containers keep running: remove them, and their images
+	local img name
+	for img in "${imgs[@]}"; do
+		name=$(name_of "$img")
+		docker rm -f "cont_${name}_$RUN_ID" >/dev/null 2>&1
+		docker image rm -f "${name}_img_$RUN_ID" >/dev/null 2>&1
+	done
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 run_test() {
 	# $1 image: build, run, keep the output in $WORK/<name>.log, remove the image
@@ -46,13 +59,13 @@ run_test() {
 		cp "$LOCAL/dockerfile" "$ctx/dockerfile"
 		printf '#!/bin/sh\n/root/install.sh -n -l /dev/stdout\n' >"$ctx/test-engine.sh"
 	fi
-	if ! docker build -q --build-arg IMG="$img" -t "${name}_img" "$ctx" >"$WORK/$name.log" 2>&1; then
+	if ! docker build -q --build-arg IMG="$img" -t "${name}_img_$RUN_ID" "$ctx" >"$WORK/$name.log" 2>&1; then
 		echo "$img: build failed"
 		return 1
 	fi
 	echo "$img started"
-	docker run --rm --name="cont_$name" "${name}_img" >"$WORK/$name.log" 2>&1
-	docker image rm -f "${name}_img" >/dev/null 2>&1
+	docker run --rm --name="cont_${name}_$RUN_ID" "${name}_img_$RUN_ID" >"$WORK/$name.log" 2>&1
+	docker image rm -f "${name}_img_$RUN_ID" >/dev/null 2>&1
 	echo "$img done"
 }
 
