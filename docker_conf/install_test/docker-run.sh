@@ -13,8 +13,9 @@ REPO=$(readlink -f "$LOCAL/../..")
 imgs=("debian" "ubuntu" "fedora" "alpine" "archlinux" "opensuse/tumbleweed" "almalinux")
 DEV=false
 WORK=$(mktemp -d -p /dev/shm/)
-# Suffix per run: a leftover or concurrent run can't conflict with this one
-RUN_ID=$$
+# Random suffix per run, not $$: CI jobs have their own PID namespace but share
+# the Docker daemon, so PIDs collide (lowercase hex: valid in image names)
+RUN_ID=$(cut -c1-8 /proc/sys/kernel/random/uuid)
 
 if [ "$1" = "--dev" ]; then
 	DEV=true
