@@ -4,8 +4,6 @@ Documentation=man:sway(5)
 BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target
-OnFailure=sway-session.target
-OnSuccess=sway-session.target
 
 [Install]
 WantedBy=default.target

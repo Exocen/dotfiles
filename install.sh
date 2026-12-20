@@ -245,13 +245,13 @@ dev_env_install() {
 	# Enabling needs the user's systemd instance (missing in a container or over su)
 	if systemctl --user show-environment 1>/dev/null 2>&1; then
 		systemctl --user daemon-reload 1>>"$logFile" 2>&1 &&
-			systemctl --user enable user-multi.service 1>>"$logFile" 2>&1 &&
+			systemctl --user enable sway.service user-multi.service 1>>"$logFile" 2>&1 &&
 			# Start only inside a running sway session, the units require it
 			{ ! systemctl --user -q is-active sway-session.target ||
 				systemctl --user start user-multi.service 1>>"$logFile" 2>&1; }
 		is_working "User units enabled"
 	else
-		warning "No user systemd instance: run 'systemctl --user enable user-multi.service' at next login"
+		warning "No user systemd instance: run 'systemctl --user enable sway.service user-multi.service' at next login"
 	fi
 	# Dark theme for gtk apps (needs a desktop session)
 	if command -v gsettings 1>/dev/null 2>&1 && [ -n "$DBUS_SESSION_BUS_ADDRESS" ]; then
