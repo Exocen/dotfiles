@@ -207,6 +207,75 @@
         "spacing": 10
     },
 
+    // -------------------------------------------------------------------------
+    // Laptop modules (eDP-1 bar)
+    // -------------------------------------------------------------------------
+
+    "battery": {
+        "interval": 30,
+        "states": {
+            "warning": 30,
+            "critical": 15
+        },
+        "format": "<span font='14' color=\"#f1c40f\">{icon}</span> {capacity}%",
+        "format-charging": "<span font='14' color=\"#28b463\">󰂄</span> {capacity}%",
+        "format-plugged": "<span font='14' color=\"#28b463\">󰚥</span> {capacity}%",
+        "format-full": "<span font='14' color=\"#28b463\">󰁹</span> {capacity}%",
+        "format-icons": ["󰂎", "󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"],
+        "tooltip-format": "{timeTo}\nPower: {power:.1f} W\nHealth: {health}%\nCycles: {cycles}"
+    },
+
+    "backlight": {
+        "device": "intel_backlight",
+        "format": "<span font='14' color=\"#f39c12\">{icon}</span> {percent}%",
+        "format-icons": ["󰃞", "󰃟", "󰃠"],
+        "on-scroll-up": "~/.config/sway/light-ctrl UP",
+        "on-scroll-down": "~/.config/sway/light-ctrl DOWN",
+        "tooltip": false
+    },
+
+    "cpu": {
+        "interval": 5,
+        "format": "<span font='14' color=\"#A81D00\">󰻠</span> {usage:>3}%",
+        "states": {
+            "warning": 70,
+            "critical": 90
+        }
+    },
+
+    // coretemp has no temp1 (package), temp2 = Core 0; hwmonN changes between boots
+    "temperature#laptop": {
+        "interval": 5,
+        "hwmon-path-abs": "/sys/devices/platform/coretemp.0/hwmon",
+        "input-filename": "temp2_input",
+        "critical-threshold": 80,
+        "format": "<span font='14' color=\"#A81D00\">󰔏</span> {temperatureC}°C",
+        "format-critical": "<span font='14' color=\"#FF0000\">󰔏</span> {temperatureC}°C",
+        "tooltip": false
+    },
+
+    // Narrow screen: signal icon only, details in the tooltip
+    "network#laptop": {
+        "interval": 5,
+        "format-wifi": "<span font='14' color=\"#9b59b6\">{icon}</span>",
+        "format-ethernet": "<span font='14' color=\"#9b59b6\">󰈀</span>",
+        "format-disconnected": "<span font='14' color=\"#9b59b6\">󰤮</span>",
+        "format-icons": ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"],
+        "tooltip-format-wifi": "{essid} ({signalStrength}%)\n{ifname}: {ipaddr}\n󰁅 {bandwidthDownOctets}  󰁝 {bandwidthUpOctets}",
+        "tooltip-format-ethernet": "{ifname}: {ipaddr}\n󰁅 {bandwidthDownOctets}  󰁝 {bandwidthUpOctets}",
+        "tooltip-format-disconnected": "Disconnected"
+    },
+
+    "idle_inhibitor": {
+        "format": "<span font='14'>{icon}</span>",
+        "format-icons": {
+            "activated": "󰅶",
+            "deactivated": "󰾪"
+        },
+        "tooltip-format-activated": "Idle inhibitor: on",
+        "tooltip-format-deactivated": "Idle inhibitor: off"
+    },
+
     "group/group-power": {
         "orientation": "inherit",
         "drawer": {

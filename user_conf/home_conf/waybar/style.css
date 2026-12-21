@@ -65,6 +65,11 @@ tooltip label {
 #custom-temp-by-name-gpu,
 #custom-bluetooth-battery-headset,
 #custom-bluetooth-battery-ps-controller,
+#battery,
+#backlight,
+#cpu,
+#temperature,
+#idle_inhibitor,
 #group-power{
     /* Disable if small monitor  */
 	border-radius: 50px;
@@ -117,6 +122,26 @@ tooltip label {
 
 #memory.critical {
     animation: blink-critical 2s infinite;
+}
+
+#battery.warning:not(.charging) {
+    color: orange;
+}
+
+#battery.critical:not(.charging) {
+    animation: blink-critical 2s infinite;
+}
+
+#cpu.warning {
+    color: orange;
+}
+
+#cpu.critical, #temperature.critical {
+    color: #FF0000;
+}
+
+#idle_inhibitor.activated {
+    color: #f1c40f;
 }
 
 #network.disconnected {

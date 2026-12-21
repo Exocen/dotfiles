@@ -32,7 +32,8 @@
     ]
 },
 {
-    "output": "!DP-1",
+    // Every other screen, except the laptop's internal one (own bar below)
+    "output": ["!DP-1", "!eDP-1", "*"],
     "layer": "top",
     "position": "top",
     "height": 34,
@@ -57,6 +58,42 @@
         "custom/bluetooth-battery-headset",
         "custom/bluetooth-battery-ps-controller",
         "mpd",
+        "tray",
+        "clock#date",
+        "clock#time",
+        "custom/capslock-status",
+        "group/group-power"
+    ],
+    "include": [
+        "~/.config/waybar/module-config.jsonc"
+    ]
+},
+{
+    // Laptop internal screen (Dodo: 1366x768, Atom, battery, wifi only)
+    "output": "eDP-1",
+    "layer": "top",
+    "position": "top",
+    "height": 30,
+
+    "modules-left": [
+        "sway/workspaces",
+        "sway/mode"
+    ],
+    "modules-center":[
+    ],
+    "modules-right": [
+        "custom/vpn-status",
+        "network#laptop",
+        "custom/disk-use",
+        "memory",
+        "cpu",
+        "temperature#laptop",
+        "custom/pacman-status",
+        "pulseaudio",
+        "backlight",
+        "battery",
+        "custom/bluetooth-battery-headset",
+        "idle_inhibitor",
         "tray",
         "clock#date",
         "clock#time",
