@@ -15,6 +15,19 @@ safe_exit() {
     exit "$2"
 }
 
+# First registered headset/headphones, otherwise first registered device
+default_device() {
+    local macs mac
+    macs=$(bluetoothctl devices | grep -oP "^Device \K..:..:..:..:..:..")
+    for mac in $macs; do
+        if bluetoothctl info "$mac" | grep -qE "Icon: audio-(headset|headphones)"; then
+            echo "$mac"
+            return
+        fi
+    done
+    echo "$macs" | head -n 1
+}
+
 main() {
     TIMEOUT_DELAY="1 minute"
     TIMEOUT="$(date -d "$TIMEOUT_DELAY" +%s)"
@@ -22,10 +35,10 @@ main() {
         DEVICE_NAME=$1
         DEVICE_MAC=$(bluetoothctl devices | grep -oP "(?<=\s)..:..:..:..:..:..(?=\s*$DEVICE_NAME\$)") || safe_exit "\"$DEVICE_NAME\" not paired" 1
     else
-        if bluetoothctl devices | grep -i device &>/dev/null; then
-            echo "No bluetooth device given, using first registered device on bluetoothctl"
-            DEVICE_MAC=`bluetoothctl devices | head -n 1 | grep -oP "..:..:..:..:..:.."`
-            DEVICE_NAME=`bluetoothctl devices | head -n 1 | grep -oP "..:..:..:..:..:..\s*\K.*$"`
+        DEVICE_MAC=$(default_device)
+        if [ -n "$DEVICE_MAC" ]; then
+            DEVICE_NAME=$(bluetoothctl devices | grep -oP "$DEVICE_MAC\s*\K.*$")
+            echo "No bluetooth device given, using \"$DEVICE_NAME\""
         else
             safe_exit "Please register a device with bluetoothctl or give device_name as argument" 1
         fi
