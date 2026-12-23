@@ -298,7 +298,7 @@
     "custom/terminal": {
         "format": " ",
         "tooltip-format": "Terminal",
-        "on-click": "ghostty"
+        "on-click": "env GTK_IM_MODULE=simple ghostty"
     },
     "custom/bluetooth-connect": {
         "format": "󰂯 ",
