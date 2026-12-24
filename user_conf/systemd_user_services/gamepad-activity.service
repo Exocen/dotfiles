@@ -1,0 +1,14 @@
+[Unit]
+Description=Report gamepad use to sway, so that swayidle sees it
+PartOf=sway-session.target
+After=sway-session.target
+Requisite=sway-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.config/swayidle/gamepad-activity
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=sway-session.target

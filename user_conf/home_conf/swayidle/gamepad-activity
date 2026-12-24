@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Report gamepad use to sway as seat activity.
+
+Sway ignores gamepads, so swayidle considers the seat idle while playing with one.
+(swayidle 1.9.1 does not react to logind idle inhibitors, hence the null cursor move.)
+"""
+import os
+import select
+import subprocess
+import time
+
+from evdev import InputDevice, ecodes, list_devices
+
+QUIET = 300  # seconds between two reports, must stay well below the swayidle timeout
+RESCAN = 5  # seconds between two lookups of new gamepads
+DEADZONE = 0.15  # part of the axis range, resting sticks are noisy
+
+
+class Gamepad:
+    def __init__(self, dev):
+        self.dev = dev
+        self.sync()
+
+    def sync(self):
+        """Drop pending events and take the current axis positions as reference."""
+        while select.select([self.dev], [], [], 0)[0]:
+            for _ in self.dev.read():
+                pass
+        self.axes = {}
+        for code, _ in self.dev.capabilities().get(ecodes.EV_ABS, []):
+            info = self.dev.absinfo(code)
+            self.axes[code] = (info.value, (info.max - info.min) * DEADZONE)
+
+    def used(self):
+        """Read pending events, tell whether one is a real user action."""
+        active = False
+        for event in self.dev.read():
+            if event.type == ecodes.EV_KEY:
+                active = True
+            elif event.type == ecodes.EV_ABS and event.code in self.axes:
+                rest, threshold = self.axes[event.code]
+                active |= abs(event.value - rest) > threshold
+        return active
+
+
+def rescan(known):
+    """Update known, {(path, inode): Gamepad, or None for other devices}."""
+    found = {}
+    for path in list_devices():
+        try:
+            key = (path, os.stat(path).st_ino)
+            if key in known:
+                found[key] = known[key]
+                continue
+            dev = InputDevice(path)
+            is_gamepad = ecodes.BTN_GAMEPAD in dev.capabilities().get(ecodes.EV_KEY, [])
+            found[key] = Gamepad(dev) if is_gamepad else None
+            if is_gamepad:
+                print(f"Watching {dev.name} ({path})", flush=True)
+            else:
+                dev.close()
+        except OSError:
+            pass  # unplugged meanwhile
+    return found
+
+
+def main():
+    known = {}
+    next_scan = 0
+    while True:
+        if time.monotonic() >= next_scan:
+            known = rescan(known)
+            next_scan = time.monotonic() + RESCAN
+        pads = {pad.dev.fd: key for key, pad in known.items() if pad}
+        active = False
+        for fd in select.select(list(pads), [], [], RESCAN)[0]:
+            try:
+                active |= known[pads[fd]].used()
+            except OSError:
+                del known[pads[fd]]  # unplugged
+        if not active:
+            time.sleep(0.1)  # batch the noise
+            continue
+        subprocess.run(["swaymsg", "-q", "seat seat0 cursor move 0 0"], check=False)
+        time.sleep(QUIET)
+        for key, pad in list(known.items()):
+            try:
+                if pad:
+                    pad.sync()
+            except OSError:
+                del known[key]
+
+
+if __name__ == "__main__":
+    main()
