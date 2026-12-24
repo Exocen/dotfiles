@@ -109,7 +109,8 @@
         "exec": "~/.config/waybar/claude-usage",
         "return-type": "json",
         "tooltip": true,
-        "interval": 10
+        "on-click": "~/.config/waybar/claude-usage focus",
+        "interval": 3
     },
 
     "custom/disk-use": {
