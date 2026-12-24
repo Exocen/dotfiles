@@ -1,0 +1,6 @@
+#!/bin/bash
+# Run by rofi (run-command) for every launched app
+# GTK >= 4.20 drops dead keys on Wayland without an input method: ' + e gives e in ghostty.
+# Set for ghostty only, squeekboard needs the default module in the other GTK apps
+[ "${1##*/}" = "ghostty" ] && export GTK_IM_MODULE=simple
+exec "$@"

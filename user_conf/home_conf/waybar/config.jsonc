@@ -22,6 +22,7 @@
     "modules-right": [
         "pulseaudio",
         "custom/bluetooth-battery-headset",
+        "custom/bluetooth-battery-ps-controller",
         "tray",
         "clock#date",
         "clock#time",

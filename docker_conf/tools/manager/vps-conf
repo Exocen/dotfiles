@@ -15,3 +15,5 @@ export GITEA_RUNNER_TOKEN=""
 # ma_game: Gitea user/org owning the image git.DOMAIN/<owner>/ma_game
 # (lowercase); DNS record game.DOMAIN required
 export MA_GAME_IMAGE_OWNER="user"
+# ma_game: players connected at once, the next ones are refused (64 if unset)
+export MA_GAME_MAX_CLIENTS=100

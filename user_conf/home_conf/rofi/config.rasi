@@ -2,8 +2,13 @@ configuration {
   modes: [ combi ];
   combi-modes: [ window, run, drun ];
   show-icons: true;
+  run-command: "bash -c 'exec ~/.config/rofi/launch \"$@\"' _ {cmd}";
   combi {
       display-name: "Run";
+      }
+  /* GIO ignores run-command */
+  drun {
+      gio-launch: false;
       }
 }
 

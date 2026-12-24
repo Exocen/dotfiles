@@ -65,8 +65,8 @@ set $mod Mod4
 floating_modifier $mod
 
 # Start a terminal
-set $TERMINAL "ghostty"
-bindsym $mod+Return exec "$CONFIG/app-launcher $TERMINAL"
+set $TERMINAL env GTK_IM_MODULE=simple ghostty
+bindsym $mod+Return exec "$CONFIG/app-launcher '$TERMINAL'"
 
 # Bluetooth devices
 bindsym $mod+b exec "$CONFIG/bluetooth-connect"

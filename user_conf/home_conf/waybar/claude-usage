@@ -1,5 +1,7 @@
 #!/bin/bash
-# Waybar module: Claude subscription usage, "5 h window / week".
+# Waybar module: Claude subscription usage, "5 h window / week", then the open
+# sessions by state: waiting for an answer, working, done.
+# "claude-usage focus" (on click) focuses the window of the session to look at.
 # No network nor token: reads the cache written by the Claude Code statusline
 # (~/.claude/rate-cache.json), so it only moves while Claude Code is running.
 # Every open session rewrites that cache with its own last known values: usage
@@ -7,6 +9,43 @@
 
 cache=$HOME/.claude/rate-cache.json
 state=${XDG_RUNTIME_DIR:-/tmp}/waybar/claude-usage
+
+# Live sessions, the ones needing attention first, then the latest to change:
+# state, what it waits for, folder, name (separated by \x1f).
+# Claude Code keeps one file per process, left behind when it is killed.
+sessions() {
+    local file pid start stat
+    for file in "$HOME"/.claude/sessions/*.json; do
+        IFS=$'\t' read -r pid start < <(jq -r '[.pid, .procStart] | @tsv' "$file" 2>/dev/null)
+        [ -n "$pid" ] || continue
+        # Start time, 22nd field: the pid may have been reused. The command
+        # name, 2nd field, may hold spaces: cut up to its closing parenthesis
+        stat=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
+        read -ra stat <<<"${stat##*) }"
+        [ "${stat[19]}" = "$start" ] && cat "$file"
+    done | jq -rs 'map(select(.kind == "interactive" and .status))
+        | sort_by({waiting: 0, idle: 1}[.status] // 2, -(.statusUpdatedAt // 0))[]
+        | [.status, .waitingFor // "", (.cwd | split("/") | last), .name // ""]
+        | map(gsub("[\u0000-\u001f]"; " ")) | join("\u001f")'
+}
+
+# The window title is a state symbol then the session name. The focused window is
+# skipped, so that clicking again goes through the others.
+focus() {
+    local windows name id
+    windows=$(swaymsg -t get_tree | jq -c '[.. | objects | select(.app_id? and .pid?) | {id, name, focused}]')
+    while IFS=$'\x1f' read -r _ _ _ name; do
+        [ -n "$name" ] || continue
+        id=$(jq -r --arg name "$name" \
+            'first(.[] | select(.focused | not) | select(.name // "" | endswith($name)) | .id) // empty' <<<"$windows")
+        [ -n "$id" ] && exec swaymsg -q "[con_id=$id] focus"
+    done < <(sessions)
+}
+
+if [ "$1" = focus ]; then
+    focus
+    exit
+fi
 
 hide() {
     echo '{"text": "", "tooltip": ""}'
@@ -51,8 +90,27 @@ fi
 
 tooltip="Session (5 h): $r5%"
 ((r5_reset)) && tooltip+=", reset $(date -d "@$r5_reset" +%R)"
-tooltip+="\\rWeek: $r7%"
+tooltip+=$'\r'"Week: $r7%"
 ((r7_reset)) && tooltip+=", reset $(date -d "@$r7_reset" '+%a %d %R')"
-tooltip+="\\rUpdated: $(date -d "@$ts" '+%a %d %R')"
+tooltip+=$'\r'"Updated: $(date -d "@$ts" '+%a %d %R')"
 
-echo "{\"text\": \"<span font='14' color='#D97757'>󰚩 </span>$r5% / $r7%\", \"tooltip\": \"$tooltip\", \"class\": \"$class\", \"percentage\": $max}"
+waiting=0 busy=0 idle=0 list=
+while IFS=$'\x1f' read -r status reason dir name; do
+    case $status in
+        waiting) waiting=$((waiting + 1)) line="<span color='#FFA500'>● waiting</span>" ;;
+        idle) idle=$((idle + 1)) line="<span color='#2ecc71'>● done</span>" ;;
+        *) busy=$((busy + 1)) line="<span color='#5DADE2'>● working</span>" ;;
+    esac
+    label="$dir: ${name:-?}${reason:+ ($reason)}"
+    # Quoted replacements: a bare & would stand for the matched text
+    label=${label//&/"&amp;"} label=${label//</"&lt;"} label=${label//>/"&gt;"}
+    list+=$'\r'"$line $label"
+done < <(sessions)
+[ -n "$list" ] && tooltip+=$'\r'"$list"
+
+text="<span font='14' color='#D97757'>󰚩 </span>$r5% / $r7%"
+((waiting)) && text+=" <span color='#FFA500'>●$waiting</span>"
+((busy)) && text+=" <span color='#5DADE2'>●$busy</span>"
+((idle)) && text+=" <span color='#2ecc71'>●$idle</span>"
+
+jq -nc --arg text "$text" --arg tooltip "$tooltip" --arg class "$class" --argjson percentage "$max" '$ARGS.named'

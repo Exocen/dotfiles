@@ -109,7 +109,8 @@
         "exec": "~/.config/waybar/claude-usage",
         "return-type": "json",
         "tooltip": true,
-        "interval": 10
+        "on-click": "~/.config/waybar/claude-usage focus",
+        "interval": 3
     },
 
     "custom/disk-use": {
@@ -298,7 +299,7 @@
     "custom/terminal": {
         "format": " ",
         "tooltip-format": "Terminal",
-        "on-click": "ghostty"
+        "on-click": "env GTK_IM_MODULE=simple ghostty"
     },
     "custom/bluetooth-connect": {
         "format": "󰂯 ",
