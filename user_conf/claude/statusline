@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code statusline: model, context and subscription usage.
+# Claude Code statusline: model, folder, git state, context and subscription usage.
 # Also caches the usage for the waybar module (home_conf/waybar/claude-usage).
 # rate_limits is only given to Pro/Max accounts, after the first API response.
 
@@ -17,7 +17,57 @@ if jq -e '.rate_limits | .five_hour or .seven_day' <<<"$input" >/dev/null 2>&1; 
     }
 fi
 
-jq -r '[.model.display_name // "Claude",
-    (.context_window.used_percentage // empty | "ctx \(floor)%"),
-    (.rate_limits.five_hour.used_percentage // empty | "5h \(floor)%"),
-    (.rate_limits.seven_day.used_percentage // empty | "7d \(floor)%")] | join(" | ")' <<<"$input"
+# Unit separator: unlike a tab, read keeps the empty fields around it
+IFS=$'\x1f' read -r model dir ctx r5 r5_reset r7 < <(jq -r '[
+    .model.display_name // "Claude",
+    .workspace.current_dir // .cwd // "",
+    (.context_window.used_percentage // empty | floor) // "",
+    (.rate_limits.five_hour.used_percentage // empty | floor) // "",
+    (.rate_limits.five_hour.resets_at // empty | floor) // "",
+    (.rate_limits.seven_day.used_percentage // empty | floor) // ""
+    ] | map(tostring) | join("\u001f")' <<<"$input")
+
+reset=$'\e[0m' dim=$'\e[2m' green=$'\e[32m' yellow=$'\e[33m' red=$'\e[31m' blue=$'\e[34m' magenta=$'\e[35m'
+out=$model
+
+add() { out+=" $dim│$reset $1"; }
+
+# Same thresholds as the waybar module
+level() {
+    if (($1 >= 80)); then color=$red
+    elif (($1 >= 50)); then color=$yellow
+    else color=$green
+    fi
+}
+
+if [ -n "$dir" ]; then
+    part=$blue${dir##*/}$reset
+    # No optional locks: must not get in the way of a git command of the session
+    if status=$(git --no-optional-locks -C "$dir" status --porcelain 2>/dev/null); then
+        branch=$(git -C "$dir" symbolic-ref --short -q HEAD || git -C "$dir" rev-parse --short HEAD 2>/dev/null)
+        part+=" $magenta"$'\ue0a0'" $branch$reset"
+        [ -n "$status" ] && part+=" $yellow●$(wc -l <<<"$status")$reset"
+    fi
+    add "$part"
+fi
+
+if [ -n "$ctx" ]; then
+    level "$ctx"
+    filled=$(((ctx + 10) / 20)) bar=
+    for ((i = 0; i < 5; i++)); do ((i < filled)) && bar+=▓ || bar+=░; done
+    add "ctx $color$bar $ctx%$reset"
+fi
+
+if [ -n "$r5" ]; then
+    level "$r5"
+    part="5h $color$r5%$reset"
+    [ -n "$r5_reset" ] && part+=" $dim↻$(date -d "@$r5_reset" +%R)$reset"
+    add "$part"
+fi
+
+if [ -n "$r7" ]; then
+    level "$r7"
+    add "7d $color$r7%$reset"
+fi
+
+printf '%s\n' "$out"
