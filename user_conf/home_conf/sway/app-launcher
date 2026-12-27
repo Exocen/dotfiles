@@ -4,6 +4,11 @@ if [ "$#" -ne 1 ]; then
     exit 1
 fi
 
+# Name shown: the program only, without the "env VAR=value" prefix
+for name in $1; do
+    [[ "$name" == env || "$name" == *=* ]] || break
+done
+name="${name##*/}"
 
-notify-send "App Launcher" "${1^} started" -u normal -t 2000 &
+notify-send "App Launcher" "${name^} started" -u normal -t 2000 &
 $1 &
