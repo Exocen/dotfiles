@@ -192,7 +192,13 @@ class Screen(Gtk.Window):
         self.area.connect("render", self.render)
         self.ticking = self.area.add_tick_callback(self.tick)
         self.set_child(self.area)
+        self.connect("map", self.click_through)
         self.present()
+
+    def click_through(self, _window):
+        # sinon le fond avale les clics : sway doit les recevoir pour donner le
+        # focus a l'espace de travail clique
+        self.get_surface().set_input_region(cairo.Region())
 
     def setup(self, area):
         area.make_current()
