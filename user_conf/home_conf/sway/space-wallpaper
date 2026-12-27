@@ -11,6 +11,9 @@ jusqu'a l'arret, puis reaccelere quand il est decouvert, avec un fondu depuis l'
 figee si les autres ecrans ont avance entre-temps. Il reste anime si un
 terminal ghostty (transparent) y est affiche, hors plein ecran. Une fois arrete :
 sway seul continuerait a le redessiner des qu'un bout depasse (barre transparente).
+
+Le nombre d'images par seconde s'adapte a la machine : le temps de rendu est mesure
+sur le GPU, et le rythme descend si le fond en prend trop, remonte s'il a de la marge.
 """
 import ctypes
 import fcntl
@@ -24,7 +27,12 @@ import subprocess
 import sys
 import time
 
-FPS = 30
+RATES = (10, 15, 20, 30, 45, 60)  # images/s possibles, plafonnees par l'ecran
+START = 30  # rythme de depart, avant la premiere mesure
+BUDGET = 0.25  # part du temps GPU que le fond peut prendre
+CALM = 0.15  # remonter si le palier suivant resterait sous cette part...
+PATIENCE = 3  # ...pendant autant de mesures de suite
+MEASURE = 2  # duree d'une mesure (s)
 SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
 INVENTED = 100  # noms tires pour une planete inventee, avant repetition
@@ -225,12 +233,29 @@ class Screen(Gtk.Window):
         self.texture, self.still = GL.glGenTextures(2)
         self.fbo, self.still_fbo = GL.glGenFramebuffers(2)
         self.sky_size = self.sky_step = None
+        # chronometres GPU : le resultat arrive une ou deux images plus tard
+        self.free = list(GL.glGenQueries(4))
+        self.running = []
+        self.gpu = []  # temps GPU des images rendues depuis la derniere mesure (s)
+
+    def collect(self):
+        """Relever les chronometres termines, sans attendre le GPU."""
+        while self.running:
+            query = self.running[0]
+            ready = GL.GLint()
+            GL.glGetQueryObjectiv(query, GL.GL_QUERY_RESULT_AVAILABLE, ctypes.byref(ready))
+            if not ready.value:
+                break
+            elapsed = ctypes.c_uint64()
+            GL.glGetQueryObjectui64v(query, GL.GL_QUERY_RESULT, ctypes.byref(elapsed))
+            self.gpu.append(elapsed.value / 1e9)
+            self.free.append(self.running.pop(0))
 
     def tick(self, _widget, clock):
         # appele a chaque rafraichissement tant que le fond est visible (rien sinon) ;
         # l'heure du rafraichissement est commune a tous les ecrans
         real = clock.get_frame_time() / 1e6
-        frame = int(real * FPS)
+        frame = int(real * self.get_application().fps)
         if frame != self.frame:
             self.frame = frame
             self.advance(real)
@@ -304,6 +329,10 @@ class Screen(Gtk.Window):
     def render(self, area, _context):
         if not self.programs or self.frame is None:
             return False
+        self.collect()
+        query = self.free.pop() if self.free else None  # tous occupes : image non mesuree
+        if query is not None:
+            GL.glBeginQuery(GL.GL_TIME_ELAPSED, query)
         screen = GL.glGetIntegerv(GL.GL_FRAMEBUFFER_BINDING)
         width, height = (int(v) for v in GL.glGetIntegerv(GL.GL_VIEWPORT)[2:])
         if self.frozen is not None:  # redessiner l'image figee et la garder
@@ -317,6 +346,9 @@ class Screen(Gtk.Window):
                                       GL.GL_TEXTURE_2D, self.still, 0)
             self.copy(screen, self.still_fbo, width, height)
         self.paint(screen, self.time, self.fade, width, height)
+        if query is not None:
+            GL.glEndQuery(GL.GL_TIME_ELAPSED)
+            self.running.append(query)
         return True
 
     def copy(self, source, target, width, height):
@@ -399,6 +431,36 @@ class App(Gtk.Application):
         self.events = None
         self.checking = False
         self.shift = 0.0  # heure animee commune moins heure reelle
+        self.fps = START
+        self.top = RATES[-1]  # rythme maximal, celui de l'ecran le plus rapide
+        self.calm = 0  # mesures de suite avec de la marge
+
+    def adapt(self):
+        """Choisir le rythme d'apres le temps GPU mesure sur chaque ecran."""
+        # Charge = temps GPU moyen d'une image x images par seconde, sommee sur les
+        # ecrans qui ont dessine : un ecran fige ou cache ne coute rien
+        cost = 0.0
+        for screen in self.screens:
+            if screen.gpu:
+                cost += sum(screen.gpu) / len(screen.gpu)
+                screen.gpu.clear()
+        if not cost:
+            return GLib.SOURCE_CONTINUE  # rien dessine : rien a apprendre
+        allowed = [rate for rate in RATES if rate <= self.top]
+        fps = self.fps
+        if cost * fps > BUDGET:  # trop lourd : directement au palier qui tient
+            fps = max([rate for rate in allowed if cost * rate <= BUDGET] or [allowed[0]])
+            self.calm = 0
+        else:
+            higher = [rate for rate in allowed if rate > fps]
+            self.calm = self.calm + 1 if higher and cost * higher[0] < CALM else 0
+            if self.calm >= PATIENCE:  # de la marge depuis un moment : un palier
+                fps, self.calm = higher[0], 0
+        if fps != self.fps:
+            print(f"{self.fps} -> {fps} images/s (GPU {cost * 1000:.1f} ms par image, "
+                  f"{cost * self.fps:.0%} du temps)", file=sys.stderr, flush=True)
+            self.fps = fps
+        return GLib.SOURCE_CONTINUE
 
     def watch(self):
         """Suivre les fenetres de sway pour figer les ecrans couverts."""
@@ -463,6 +525,12 @@ class App(Gtk.Application):
                  max(y + h for _, _, y, _, h in self.boxes) - top)
         for monitor, x, y, w, h in self.boxes:
             self.screens.append(Screen(self, monitor, (x - left, y - top), (w, h), total))
+        # pas plus d'images que l'ecran le plus rapide n'en affiche (mHz, 0 : inconnu)
+        refresh = max(m.get_refresh_rate() for m, *_ in self.boxes) / 1000
+        if refresh:
+            self.top = max([rate for rate in RATES if rate <= refresh + 1] or [RATES[0]])
+            self.fps = min(self.fps, self.top)
+        GLib.timeout_add_seconds(MEASURE, self.adapt)
         self.watch()
 
     def changed(self, *_):
