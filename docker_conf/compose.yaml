@@ -65,10 +65,12 @@ services:
     container_name: mail_server
     hostname: ${MAIL_DOMAIN:-mail.${DOMAIN:-localhost}}
     ports:
-      - "25:25"
-      - "465:465"
-      - "993:993"
-      - "4190:4190"
+      # IPv4 only: this network has no IPv6, so docker-proxy would relay IPv6 clients
+      # with the gateway's address (SPF rejects, CrowdSec blind). Hence no AAAA on DOMAIN.
+      - "0.0.0.0:25:25"
+      - "0.0.0.0:465:465"
+      - "0.0.0.0:993:993"
+      - "0.0.0.0:4190:4190"
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /docker-data/dms/mail-data:/var/mail
