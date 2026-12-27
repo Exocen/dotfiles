@@ -9,7 +9,8 @@ fi
 # Render a conf: [DOMAIN] placeholder, IPv6 listens dropped when the container has no IPv6
 render() {
     # $1 source / $2 destination
-    if [ -s /proc/net/if_inet6 ]; then
+    # Not `[ -s ]`: files in /proc always report a size of 0
+    if grep -q . /proc/net/if_inet6 2>/dev/null; then
         sed 's/\[DOMAIN\]/'"$DOMAIN"'/g' "$1" >"$2"
     else
         sed -e 's/\[DOMAIN\]/'"$DOMAIN"'/g' -e '/listen \[::\]/d' "$1" >"$2"
