@@ -1,6 +1,7 @@
 #!/bin/bash
 # Swap all the windows of the two monitors, by exchanging their visible
-# workspaces (they keep their numbers). The focus follows the current one.
+# workspaces. Each monitor keeps its workspace name: only the windows move.
+# The focus follows the current ones.
 
 # visible workspace and output of the focused monitor, then of the next one
 mapfile -t ws < <(swaymsg -t get_workspaces | jq -r '
@@ -15,7 +16,12 @@ mapfile -t ws < <(swaymsg -t get_workspaces | jq -r '
 [ "${#ws[@]}" -eq 4 ] || exit 0
 cur=${ws[0]} cur_out=${ws[1]} other=${ws[2]} other_out=${ws[3]}
 
+# Names first, then outputs: an empty workspace is destroyed as soon as it is hidden,
+# and is then created again under the right name.
 go="workspace --no-auto-back-and-forth"
-swaymsg "$go \"$other\"; move workspace to output $cur_out;" \
-    "$go \"$cur\"; move workspace to output $other_out;" \
-    "$go \"$other\"; $go \"$cur\""
+swaymsg "rename workspace \"$cur\" to \"swap-tmp\";" \
+    "rename workspace \"$other\" to \"$cur\";" \
+    "rename workspace \"swap-tmp\" to \"$other\";" \
+    "$go \"$cur\"; move workspace to output $cur_out;" \
+    "$go \"$other\"; move workspace to output $other_out;" \
+    "$go \"$cur\"; move workspace to output $cur_out; $go \"$other\""
