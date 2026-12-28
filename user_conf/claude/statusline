@@ -2,6 +2,43 @@
 # Claude Code statusline: model, folder, git state, context and subscription usage.
 # Also caches the usage for the waybar module (home_conf/waybar/claude-usage).
 # rate_limits is only given to Pro/Max accounts, after the first API response.
+# The CI state of the branch is read from Gitea, in the background: see ci_refresh.
+
+ci_host=git.meticae.com ci_ssh=meticae.com
+ci_db=/docker-data/gitea/gitea/gitea.db
+
+# Asks Gitea for the last CI runs of a branch, and writes "<state> <commit>" to a file.
+# The repositories are private: its database is read, read-only, rather than its API.
+# States are those of Gitea: 1 success, 2 failure, 3 cancelled, 5 to 7 not finished,
+# 0 no CI, and "?" when the server does not answer.
+ci_refresh() {
+    local owner=$1 repo=$2 branch=$3 file=$4 state
+    exec 9>"$file.lock"
+    flock -n 9 || return 0
+    state=$(timeout 20 ssh -o BatchMode=yes -o ConnectTimeout=8 "$ci_ssh" \
+        sqlite3 -readonly -separator "' '" "$ci_db" 2>/dev/null <<SQL
+WITH runs AS (
+    SELECT max(a.id) AS id, a.status, a.commit_sha
+    FROM action_run a JOIN repository r ON r.id = a.repo_id
+    WHERE lower(r.owner_name) = lower('$owner') AND r.lower_name = lower('$repo')
+      AND a.ref = 'refs/heads/$branch'
+    GROUP BY a.workflow_id, a.commit_sha
+), last AS (SELECT * FROM runs WHERE commit_sha = (SELECT commit_sha FROM runs ORDER BY id DESC LIMIT 1))
+SELECT CASE WHEN count(*) = 0 THEN 0
+            WHEN sum(status = 2) THEN 2
+            WHEN sum(status > 4) THEN 6
+            WHEN sum(status = 3) THEN 3
+            WHEN sum(status = 1) THEN 1
+            ELSE 0 END, coalesce(max(commit_sha), '-') FROM last;
+SQL
+    ) && [ -n "$state" ] || state='? -'
+    printf '%s\n' "$state" >"$file.new" && mv -f "$file.new" "$file"
+}
+
+if [ "$1" = --ci-refresh ]; then
+    ci_refresh "${@:2}"
+    exit
+fi
 
 input=$(cat)
 cache=$HOME/.claude/rate-cache.json
@@ -40,6 +77,40 @@ level() {
     fi
 }
 
+# CI state of the pushed branch, from the cache. Never waits for the server: the cache
+# is refreshed in the background, and the result shows up the next time the line is drawn.
+ci() {
+    local url branch=$1 file state='' commit='' pushed age every
+    url=$(git -C "$dir" remote get-url origin 2>/dev/null) || return
+    # Both end up in a query: only plain names go through
+    [[ $url =~ ^(ssh://|https://)?([^/@]+@)?"$ci_host"[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$ ]] || return
+    local owner=${BASH_REMATCH[3]} repo=${BASH_REMATCH[4]%.git}
+    [[ $branch =~ ^[A-Za-z0-9._/-]+$ ]] || return
+    pushed=$(git -C "$dir" rev-parse -q --verify "refs/remotes/origin/$branch") || return
+
+    file=${XDG_CACHE_HOME:-$HOME/.cache}/claude-ci/$owner,$repo,${branch//\//,}
+    [ -f "$file" ] && read -r state commit <"$file"
+    age=$(($(date +%s) - $(stat -c %Y "$file" 2>/dev/null || echo 0)))
+    every=300
+    if [ "$state" = 6 ]; then every=15
+    elif [ "$commit" != "$pushed" ]; then every=30 # just pushed: its run is about to start
+    fi
+    if ((age >= every)) && mkdir -p "${file%/*}"; then
+        setsid -f "$0" --ci-refresh "$owner" "$repo" "$branch" "$file" </dev/null >/dev/null 2>&1
+    fi
+
+    # Dimmed: the result of an older commit than the one pushed
+    local old=
+    [ "$commit" != "$pushed" ] && old=$dim
+    case $state in
+    1) part+=" CI $old$green✓$reset" ;;
+    2) part+=" CI $old$red✗$reset" ;;
+    3) part+=" CI $old⊘$reset" ;;
+    6) part+=" CI $old$yellow◌$reset" ;;
+    '?') part+=" ${dim}CI ?$reset" ;;
+    esac
+}
+
 if [ -n "$dir" ]; then
     part=$blue${dir##*/}$reset
     # No optional locks: must not get in the way of a git command of the session
@@ -47,6 +118,7 @@ if [ -n "$dir" ]; then
         branch=$(git -C "$dir" symbolic-ref --short -q HEAD || git -C "$dir" rev-parse --short HEAD 2>/dev/null)
         part+=" $magenta"$'\ue0a0'" $branch$reset"
         [ -n "$status" ] && part+=" $yellow●$(wc -l <<<"$status")$reset"
+        ci "$branch"
     fi
     add "$part"
 fi
