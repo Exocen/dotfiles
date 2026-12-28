@@ -281,6 +281,13 @@ services:
       # Only pages served from game.DOMAIN may open the game's WebSocket
       MA_GAMES_ALLOWED_ORIGINS: https://game.${DOMAIN:-localhost}
       MA_GAMES_MAX_CLIENTS: ${MA_GAME_MAX_CLIENTS:-64}
+      # The world outlives the container: saved every 5 min and at stop, resumed at start
+      MA_GAMES_SAVE_DIR: /data
+      MA_GAMES_AUTOSAVE_SECS: 300
+      # See the game's README
+      MA_GAMES_DEV: 2
+    volumes:
+      - /docker-data/ma_game:/data # created by ma_game/pre-start.sh
     ports:
       - "127.0.0.1:8082:3000" # nginx_certbot game.DOMAIN
     networks:
