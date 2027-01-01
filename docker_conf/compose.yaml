@@ -61,7 +61,9 @@ services:
 
   mail_server:
     <<: *common
-    image: mailserver/docker-mailserver
+    # Major version pinned: v19 renames all the variables below (DMS_ prefix) and
+    # refuses to start with the old names
+    image: mailserver/docker-mailserver:18
     container_name: mail_server
     hostname: ${MAIL_DOMAIN:-mail.${DOMAIN:-localhost}}
     ports:
@@ -83,7 +85,6 @@ services:
       # internal fail2ban and no NET_ADMIN capability
       ENABLE_FAIL2BAN: 0
       SSL_TYPE: letsencrypt
-      PERMIT_DOCKER: none
       ONE_DIR: 1
       ENABLE_CLAMAV: 0
       ENABLE_SPAMASSASSIN: 1
@@ -97,7 +98,17 @@ services:
       ENABLE_OPENDMARC: 1
       ENABLE_POLICYD_SPF: 1
     healthcheck:
-      test: ["CMD-SHELL", "ss --listening --tcp | grep -P 'LISTEN.+:smtp' || exit 1"]
+      # supervisor < 4.3.0 may poll a closed fd forever, using a whole CPU until restarted:
+      # unhealthy when it takes 30% of a core over 5s, docker-manager then recreates it
+      test:
+        - CMD-SHELL
+        - |
+          ss --listening --tcp | grep -P 'LISTEN.+:smtp' || exit 1
+          pid=$$(pgrep -xo supervisord) || exit 1
+          ticks() { cut -d' ' -f14,15 "/proc/$$pid/stat" | tr ' ' +; }
+          start=$$(($$(ticks))); sleep 5; used=$$(($$(ticks) - start))
+          echo "supervisord: $$used ticks in 5s"
+          [ "$$used" -lt 150 ]
       interval: 1m
       timeout: 10s
       retries: 3
