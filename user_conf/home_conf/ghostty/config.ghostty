@@ -3,4 +3,4 @@ keybind = chain=write_screen_file:paste
 keybind = chain=text:\r
 keybind = ctrl+enter=unbind
 confirm-close-surface = false
-background-opacity = 0.9
+background-opacity = 0
