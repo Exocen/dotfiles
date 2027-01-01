@@ -36,7 +36,7 @@ exec swaymsg "focus output $OUTPUT1"
 # NO Background
 swaybg_command -
 # Animated wallpaper, themes: see space-wallpaper (default vue-soleil)
-exec "$CONFIG/space-wallpaper vue-soleil"
+exec "$CONFIG/space-wallpaper vue-terre"
 
 # Sway Cheat Sheet
 exec "$CONFIG/sway-tuto"

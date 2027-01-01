@@ -2,7 +2,7 @@
 """Fond d'ecran spatial anime (shaders), etendu sur tous les ecrans.
 
 Usage : space-wallpaper [theme]  (remplace le fond en cours)
-Themes : vue-soleil (par defaut), solaire, nebuleuse, galaxie, orbite, aurores,
+Themes : vue-soleil (par defaut), vue-terre, solaire, nebuleuse, galaxie, orbite, aurores,
 ciel-profond (un fichier par theme dans wallpaper/)
 Paquets : python-gobject gtk4 gtk4-layer-shell python-opengl python-cairo
 
@@ -33,7 +33,8 @@ BUDGET = 0.25  # part du temps GPU que le fond peut prendre
 CALM = 0.15  # remonter si le palier suivant resterait sous cette part...
 PATIENCE = 3  # ...pendant autant de mesures de suite
 MEASURE = 2  # duree d'une mesure (s)
-SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene
+SKY_HZ = 5  # le fond (flou et lent) est recalcule moins souvent que la scene ;
+# un theme dont le fond bouge plus vite donne sa cadence : `//#fond_hz 30`
 CYCLE = 16777.216  # l'heure des shaders reboucle apres cette duree (s)
 INVENTED = 100  # noms tires pour une planete inventee, avant repetition
 RAMP = 2.0  # duree du ralentissement et de l'acceleration (s)
@@ -153,6 +154,8 @@ if found:  # les sources GLSL restent en ASCII
     source = source.replace(found[0], "")
 HEADER = HEADER.replace("out vec4", f"""const int NOMS = {max(len(names), 1)}, NOMS_INVENTES = {INVENTED};
 out vec4""", 1)
+if found := re.search(r"^//#fond_hz (\d+)\n", source, re.M):
+    SKY_HZ = int(found[1])
 passes = source.replace("//#commun\n", common).split("//--- scene ---\n")
 
 
